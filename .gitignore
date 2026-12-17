@@ -1,0 +1,55 @@
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+backend.env
+*credential*
+*secret*
+*token*
+*api_key*
+*apikey*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python environments and generated caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local database exports and generated reports
+*.bson
+*.bson.gz
+*.archive
+*.dump
+dump/
+mongodb-dump/
+mongodb-dump/
+reports/
+
+# Client-provided reference documents are kept local unless approved.
+sample_data/*
+!sample_data/.gitkeep
+
+# Temporary/editor files
+*.tmp
+*.temp
+*.log
+*.swp
+*.bak
+*.orig
+*.rej
+*.old
+~$*
+.DS_Store
