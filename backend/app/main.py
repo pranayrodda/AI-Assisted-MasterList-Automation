@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from bson.errors import InvalidDocument
@@ -21,6 +21,7 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field as PydanticField, field_validator, model_validator
 from pymongo.errors import PyMongoError
 
 from .config import Settings, get_settings
@@ -49,6 +50,14 @@ from .masterlist_upload_store import (
     persist_uploaded_rows,
 )
 from .proposal_service import analyze_batch_proposals, list_batch_proposals
+from .review_service import (
+    ReviewError,
+    decide_proposal,
+    decide_review_group,
+    get_proposal_history,
+    list_batch_decisions,
+    list_review_groups,
+)
 from .source_fetch_service import (
     FETCH_JOB_COLLECTION,
     collect_batch_sources,
@@ -62,6 +71,48 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+class _DecisionRequestBase(BaseModel):
+    action: Literal["APPROVE", "REJECT", "REQUEST_CHANGES"]
+    reviewer_id: str = PydanticField(min_length=1, max_length=200)
+    reason: str | None = PydanticField(default=None, max_length=2000)
+    request_id: str = PydanticField(min_length=1, max_length=200)
+
+    @field_validator("reviewer_id", "request_id")
+    @classmethod
+    def _strip_required_text(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def _require_reason_for_negative_actions(self):
+        if self.action in {"REJECT", "REQUEST_CHANGES"} and not self.reason:
+            raise ValueError(
+                "A reason is required when rejecting or requesting changes."
+            )
+        return self
+
+
+class ProposalDecisionRequest(_DecisionRequestBase):
+    expected_proposal_version: int = PydanticField(ge=1)
+
+
+class ReviewGroupDecisionRequest(_DecisionRequestBase):
+    expected_proposal_version: int | None = PydanticField(
+        default=None,
+        ge=1,
+    )
 
 
 @asynccontextmanager
@@ -709,4 +760,168 @@ def list_masterlist_batch_proposals(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MasterList proposals are unavailable.",
+        ) from exc
+
+
+@app.post("/masterlist/proposals/{proposal_id}/decision", tags=["masterlist"])
+def decide_masterlist_proposal(
+    proposal_id: str,
+    request: ProposalDecisionRequest,
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        return decide_proposal(
+            database,
+            proposal_id,
+            action=request.action,
+            reviewer_id=request.reviewer_id,
+            reason=request.reason,
+            expected_proposal_version=request.expected_proposal_version,
+            request_id=request.request_id,
+        )
+    except ReviewError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError) as exc:
+        logger.error(
+            "Could not record proposal decision (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proposal decision could not be completed.",
+        ) from exc
+
+
+@app.get("/masterlist/review-groups", tags=["masterlist"])
+def list_masterlist_review_groups(
+    batch_id: str | None = Query(default=None, min_length=1, max_length=200),
+    status_filter: str | None = Query(
+        default=None,
+        alias="status",
+        min_length=1,
+        max_length=50,
+    ),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        return list_review_groups(
+            database,
+            batch_id=batch_id,
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+    except ReviewError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError) as exc:
+        logger.error(
+            "Could not list review groups (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Review groups are unavailable.",
+        ) from exc
+
+
+@app.post("/masterlist/review-groups/{group_id}/decision", tags=["masterlist"])
+def decide_masterlist_review_group(
+    group_id: str,
+    request: ReviewGroupDecisionRequest,
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        return decide_review_group(
+            database,
+            group_id,
+            action=request.action,
+            reviewer_id=request.reviewer_id,
+            reason=request.reason,
+            request_id=request.request_id,
+            expected_proposal_version=request.expected_proposal_version,
+        )
+    except ReviewError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError) as exc:
+        logger.error(
+            "Could not record review group decision (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Review group decision could not be completed.",
+        ) from exc
+
+
+@app.get("/masterlist/proposals/{proposal_id}/history", tags=["masterlist"])
+def get_masterlist_proposal_history(proposal_id: str) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        return get_proposal_history(database, proposal_id)
+    except ReviewError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError) as exc:
+        logger.error(
+            "Could not read proposal history (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proposal history is unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/batches/{batch_id}/decisions", tags=["masterlist"])
+def list_masterlist_batch_decisions(
+    batch_id: str,
+    action: str | None = Query(default=None, min_length=1, max_length=50),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        return list_batch_decisions(
+            database,
+            batch_id,
+            limit=limit,
+            offset=offset,
+            action=action,
+        )
+    except ReviewError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError) as exc:
+        logger.error(
+            "Could not list batch decisions (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Batch decisions are unavailable.",
         ) from exc

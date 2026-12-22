@@ -194,7 +194,12 @@ def _insert_proposal(
         "parser_version": extraction_document.get("parser_version"),
         "extractor": extraction_document.get("extractor"),
         "review_status": REVIEW_STATUS_PENDING,
+        "proposal_version": 1,
+        "reviewed_at": None,
+        "reviewed_by": None,
+        "latest_decision_id": None,
         "created_at": created_at,
+        "updated_at": created_at,
     }
     proposals.insert_one(document)
     return True, document
@@ -311,6 +316,12 @@ def analyze_batch_proposals(
                 summary["proposals_existing"] += 1
 
     summary["snapshots_used"] = len(used_snapshots)
+    from .review_service import sync_review_groups
+
+    group_summary = sync_review_groups(database, batch_id, now=created_at)
+    summary["review_groups_total"] = group_summary.get("groups_total", 0)
+    summary["review_groups_created"] = group_summary.get("groups_created", 0)
+    summary["review_groups_updated"] = group_summary.get("groups_updated", 0)
     return summary
 
 
