@@ -4,6 +4,7 @@ import posixpath
 import re
 import zipfile
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -84,11 +85,41 @@ def _cell_value(
 def read_worksheet_rows(path: Path, sheet_name: str) -> list[list[str]]:
     """Read worksheet values from an XLSX file without changing the source workbook."""
     with zipfile.ZipFile(path) as archive:
-        shared_strings = _shared_strings(archive)
-        worksheet = ElementTree.fromstring(
-            archive.read(_sheet_path(archive, sheet_name))
-        )
+        return _read_worksheet_rows(archive, sheet_name)
 
+
+def read_worksheet_names_from_bytes(data: bytes) -> list[str]:
+    """Read worksheet names from an XLSX byte stream without saving it."""
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+    return [
+        sheet.attrib["name"]
+        for sheet in workbook.findall(f".//{{{_MAIN_NS}}}sheet")
+        if sheet.attrib.get("name")
+    ]
+
+
+def read_worksheet_rows_from_bytes(
+    data: bytes,
+    sheet_name: str,
+    *,
+    strip_values: bool = True,
+) -> list[list[str]]:
+    """Read worksheet values from an XLSX byte stream without saving it."""
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        return _read_worksheet_rows(archive, sheet_name, strip_values=strip_values)
+
+
+def _read_worksheet_rows(
+    archive: zipfile.ZipFile,
+    sheet_name: str,
+    *,
+    strip_values: bool = True,
+) -> list[list[str]]:
+    shared_strings = _shared_strings(archive)
+    worksheet = ElementTree.fromstring(
+        archive.read(_sheet_path(archive, sheet_name))
+    )
     rows: list[list[str]] = []
     for row in worksheet.findall(
         f".//{{{_MAIN_NS}}}sheetData/{{{_MAIN_NS}}}row"
@@ -96,7 +127,8 @@ def read_worksheet_rows(path: Path, sheet_name: str) -> list[list[str]]:
         cells: dict[int, str] = {}
         for cell in row.findall(f"{{{_MAIN_NS}}}c"):
             index = _column_index(cell.attrib["r"])
-            cells[index] = _cell_value(cell, shared_strings).strip()
+            value = _cell_value(cell, shared_strings)
+            cells[index] = value.strip() if strip_values else value
         if cells:
             values = [""] * (max(cells) + 1)
             for index, value in cells.items():

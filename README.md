@@ -8,6 +8,7 @@ The current objective is to reduce manual MasterList maintenance. The implemente
 |---|---|
 | Read-only gap analysis | **Implemented** |
 | RapidFuzz candidate suggestions | **Implemented** |
+| MasterList XLSX/JSON upload, entry persistence, and batch APIs | **Implemented** |
 | Local synthetic EPWD 3.0 generation and schema checks | **Implemented; retained development utility** |
 | Reference discovery from external or internal sources | **Planned** |
 | SME review and approval workflow | **Planned** |
@@ -20,7 +21,7 @@ The current objective is to reduce manual MasterList maintenance. The implemente
 1. **MasterList gap analysis** (`backend/app/masterlist_analyzer.py`) reads only allowlisted fields from `compute_benchmark_dw_synthetic`, counts distinct values, normalizes safe formatting differences, and compares them with the configured workbook.
 2. **Candidate matching** (`backend/app/masterlist_suggestions.py`) only considers values reported as `UNMATCHED` or `AMBIGUOUS`. RapidFuzz ranks workbook-derived candidates; identifier guards and available metadata checks reduce unsafe matches. Suggestions require human verification.
 3. **Reference workbook parsing** (`backend/app/hygiene/masterlist.py`) loads the configured workbook without writing to it. Its deterministic standardization functions are also used by the retained legacy pipeline.
-4. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health and MasterList endpoints. MasterList endpoints are read-only and refuse non-local MongoDB hosts or a source database other than `compute_benchmark_dw_synthetic`.
+4. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health and MasterList endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload and batch APIs read/write only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
 
 The configured workbook is the only candidate source. The synthetic `processor_catalog` collection is never treated as reference knowledge. The workbook has no approval-status field; API responses therefore identify its approval status as `not_recorded_in_workbook`, and suggestions must not be interpreted as approved values.
 
@@ -29,11 +30,13 @@ The configured workbook is the only candidate source. The synthetic `processor_c
 ```text
 backend/
   app/
-    main.py                       # FastAPI health, gap, and suggestion endpoints
+    main.py                       # FastAPI health, upload, batch, gap, and suggestion endpoints
     config.py                     # Environment-based settings
     database/mongodb.py           # Local-only MongoDB connection guard and helpers
     masterlist_analyzer.py        # Allowlisted read-only gap analysis
     masterlist_suggestions.py     # RapidFuzz candidate ranking
+    masterlist_uploads.py         # In-memory XLSX/JSON validation and metadata extraction
+    masterlist_upload_store.py    # Batch lifecycle, entry persistence, and indexes
     hygiene/
       masterlist.py               # Shared workbook parser; legacy standardization
       pipeline.py                 # Legacy opt-in hygiene writer
@@ -54,7 +57,7 @@ reports/                          # Existing generated synthetic-profile reports
 tests/                            # API, analyzer, generator, and legacy regression tests
 ```
 
-Legacy profiling and hygiene files remain because they are referenced by command-line entry points and current tests. Removing or relocating them would break tested functionality without helping the current read-only MasterList workflow. The existing `/ui/` prototype is likewise retained but is not part of this project phase.
+Legacy profiling and hygiene files remain because they are referenced by command-line entry points and current tests. Removing or relocating them would break tested functionality without helping the current MasterList workflow. The existing `/ui/` prototype is likewise retained but is not part of this project phase.
 
 ## Setup
 
@@ -67,7 +70,7 @@ py -m pip install -r backend\requirements.txt
 Copy-Item backend\.env.example backend\.env
 ```
 
-`backend\.env` is ignored by Git. Defaults target `mongodb://localhost:27017`. Do not point this project at production. MongoDB access used by the application and retained scripts is restricted to local loopback hosts; the MasterList APIs additionally require the fixed synthetic source database.
+`backend\.env` is ignored by Git. Defaults target `mongodb://localhost:27017`. Do not point this project at production. MongoDB access used by the application and retained scripts is restricted to local loopback hosts. Gap analysis and suggestions use the fixed synthetic source database; upload and batch APIs use the separate fixed `masterlist_automation_poc` database.
 
 AMD-provided schemas, the data dictionary, and MasterList workbooks under `sample_data/` are intentionally excluded from Git until repository storage is explicitly approved. The complete local test suite, synthetic generator, and legacy profiler require those files; a clean checkout needs them provisioned through an approved private process before those commands can run.
 
@@ -75,7 +78,7 @@ AMD-provided schemas, the data dictionary, and MasterList workbooks under `sampl
 |---|---|---|
 | `MONGODB_URI` | Local MongoDB URI | `mongodb://localhost:27017` |
 | `MONGODB_DATABASE` | Database used by `/health/db` | `amd_ai_data_hygiene` |
-| `MONGODB_SOURCE_DATABASE` | Synthetic EPWD source for the MasterList APIs and legacy pipeline | `compute_benchmark_dw_synthetic` |
+| `MONGODB_SOURCE_DATABASE` | Synthetic EPWD source for gap analysis, suggestions, and legacy pipeline | `compute_benchmark_dw_synthetic` |
 | `MONGODB_HYGIENE_DATABASE` | Separate output database for the legacy writer only | `compute_benchmark_hygiene_synthetic` |
 | `MASTERLIST_PATH` | Local reference workbook path | `sample_data/MasterList_v3.xlsx` |
 | `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout | `5000` |
@@ -93,6 +96,90 @@ uvicorn backend.app.main:app --reload --env-file backend\.env
 OpenAPI documentation is available at `http://127.0.0.1:8000/docs`. The existing `/ui/` route serves a standalone browser prototype; it is not connected to these MasterList endpoints.
 
 ## Implemented API
+
+### Upload a MasterList
+
+```text
+POST /masterlist/upload
+Content-Type: multipart/form-data
+file=<.xlsx or .json>
+list_type=<optional: CPU, Cloud instance, OEM server, or GPU>
+Idempotency-Key=<optional key to safely retry this upload>
+```
+
+Uploads are read and parsed in memory; the original file is not changed or saved. The 20 MiB size limit is enforced from the file bytes. XLSX list types are detected from recognized sheet names or required column signatures; use `list_type` to select a type from an otherwise generic sheet name. A JSON export must be an object with a `list_type` (or `type`) and a `rows` array of objects. `list_type` may also be supplied as a multipart field.
+
+Required columns:
+
+| List type | Required columns |
+|---|---|
+| CPU | `CPUModel`, `Family`, `Model`, `CPUManufacturer` |
+| Cloud instance | `instanceType`, `CPUModel`, `CloudProvider`, `Family` |
+| OEM server | `Manufacturer`, `Model` |
+| GPU | `GPUModel` or `Model`, and `GPUManufacturer`, `Manufacturer`, or `Vendor` |
+
+The GPU columns are an initial POC assumption because the current reference parser does not define a GPU schema. Required values must be non-empty. Source URL fields are recognized by common headers such as `Source URL`, `Official URL`, `Product URL`, or `URL`. URLs are extracted only; the endpoint never visits them. The batch summary removes query strings and fragments, and URLs containing embedded credentials are rejected. `uploaded_entries.source_url` retains the original source value, as does `original_fields`.
+
+Valid uploads return HTTP 201 after all parsed entries are persisted; invalid uploads return HTTP 422 with a rejected-batch summary and validation errors. Batch metadata is stored in the fixed local database `masterlist_automation_poc`, collection `masterlist_upload_batches`. Valid row data is stored separately in `uploaded_entries`; raw file bytes are not stored. Each entry retains `original_fields`, the detected list type, 1-based row number, product key, optional source URL, `verification_status: "pending"`, and UTC `uploaded_at`.
+
+The batch lifecycle is `processing` → `completed`, or `processing` → `failed` if entry persistence fails. Validation failures are recorded as `rejected`. Entries are only returned by the entries API after the batch is `completed`; partial rows from a failed attempt remain hidden from that API. A safe `failure_reason` is recorded without copying database exception details or uploaded values. Retrying an upload with the same optional `Idempotency-Key` and identical file reuses the batch ID; a completed batch is returned with HTTP 200, while a failed batch is retried and returns HTTP 201 on success. Failed rows are upserted by `(batch_id, row_number)` so retries do not duplicate entries. Reusing the key for different content returns HTTP 409. A request using a key for a batch still being processed returns HTTP 409. Without the header, each request creates a new batch.
+
+The app creates indexes on batch ID and product key, plus a unique `(batch_id, row_number)` index for entries and a unique batch ID index. Writes and reads for these APIs are refused unless the configured MongoDB URI points to one local loopback host; only `masterlist_automation_poc` is selected, never the EPWD or production database. Upload persistence uses a visible batch-status gate rather than a MongoDB multi-document transaction, so incomplete batches cannot be mistaken for completed uploads.
+
+Example successful response:
+
+```json
+{
+  "batch_id": "5b1cfd6f-87b0-42db-a159-32030e65c018",
+  "filename": "cpu-masterlist.json",
+  "list_type": "CPU",
+  "upload_timestamp": "2026-12-22T06:58:00Z",
+  "row_count": 1,
+  "entry_count": 1,
+  "column_names": ["CPUModel", "Family", "Model", "CPUManufacturer"],
+  "product_identifiers": ["AMD EPYC 9654"],
+  "source_urls": [],
+  "processing_status": "completed",
+  "validation_errors": []
+}
+```
+
+### Read upload batches and entries
+
+- `GET /masterlist/batches?limit=100&offset=0` lists batches, newest first, with pagination.
+- `GET /masterlist/batches/{batch_id}` returns batch metadata, persisted-entry count, and counts by verification status.
+- `GET /masterlist/batches/{batch_id}/entries?limit=100&offset=0&verification_status=pending` returns original uploaded fields with pagination and an optional exact status filter. `limit` is 1–500; `offset` must be non-negative. Failed or in-progress batch entries return HTTP 409 rather than exposing partial data.
+
+The batch list returns `{ "total": 1, "limit": 100, "offset": 0, "batches": [...] }`; each batch includes its ID, filename, list type, row count, status, timestamp, and safe failure reason when present. Batch detail adds `total_entries` and a `verification_status_summary`, for example `{ "total_entries": 1, "verification_status_summary": { "pending": 1 } }`.
+
+Example entry response:
+
+```json
+{
+  "batch_id": "5b1cfd6f-87b0-42db-a159-32030e65c018",
+  "total": 1,
+  "limit": 100,
+  "offset": 0,
+  "verification_status": "pending",
+  "entries": [
+    {
+      "batch_id": "5b1cfd6f-87b0-42db-a159-32030e65c018",
+      "list_type": "CPU",
+      "row_number": 1,
+      "product_key": "AMD EPYC 9654",
+      "original_fields": {
+        "CPUModel": "AMD EPYC 9654",
+        "Family": "Genoa",
+        "Model": "EPYC 9004",
+        "CPUManufacturer": "AMD"
+      },
+      "source_url": null,
+      "verification_status": "pending",
+      "uploaded_at": "2026-12-22T06:58:00Z"
+    }
+  ]
+}
+```
 
 ### Health
 
@@ -152,4 +239,5 @@ The suite covers API validation, read-only gap/suggestion behavior, candidate ra
 - The workbook is not versioned and does not record approval status; its values are used as the configured reference, but the API cannot verify that they are approved or current.
 - Metadata checks only run for supported contexts when source and workbook metadata are present. Missing or conflicting source metadata is not inferred.
 - Candidate scoring is lexical and deterministic; domain-specific evidence beyond the listed metadata and identifiers is not considered.
+- The upload endpoint handles one recognized list type per file. JSON field values retain their JSON types and nested structures; XLSX cells are retained as text by the current workbook reader. Entry row numbers are 1-based data-row ordinals (the XLSX header is not counted). The upload stores the source URL exactly in each entry; only the batch summary removes query strings and fragments. No website verification, correction proposal, SME approval, MasterList versioning, or export is implemented.
 - Reference discovery, SME approval, version history, and a production-grade UI are planned, not implemented.

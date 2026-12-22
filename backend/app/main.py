@@ -1,11 +1,17 @@
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Query, status
-from pymongo.errors import PyMongoError
+from bson.errors import InvalidDocument
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pymongo.errors import PyMongoError
 
 from .config import Settings, get_settings
 from .database.mongodb import (
@@ -20,6 +26,18 @@ from .masterlist_analyzer import (
     generate_gap_report,
 )
 from .masterlist_suggestions import generate_suggestion_report
+from .masterlist_uploads import (
+    MAX_UPLOAD_BYTES,
+    UPLOAD_BATCH_COLLECTION,
+    UPLOAD_BATCH_DATABASE,
+    parse_masterlist_upload,
+    safe_upload_filename,
+)
+from .masterlist_upload_store import (
+    UPLOAD_ENTRIES_COLLECTION,
+    ensure_upload_indexes,
+    persist_uploaded_rows,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,8 +55,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="AMD AI-Assisted MasterList Automation",
     description=(
-        "Read-only MasterList gap analysis and candidate suggestions for "
-        "synthetic EPWD benchmark data."
+        "MasterList upload persistence, batch retrieval, gap analysis, and candidate suggestions."
     ),
     lifespan=lifespan,
 )
@@ -83,6 +100,46 @@ def _local_synthetic_database() -> tuple[Any, Settings]:
             detail="Refusing to connect to a non-local MongoDB server.",
         )
     return get_mongo_client()[SYNTHETIC_DATABASE], settings
+
+
+def _local_upload_database() -> Any:
+    settings = get_settings()
+    if not is_local_mongodb_uri(settings.mongodb_uri):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList uploads require a local MongoDB server.",
+        )
+    return get_mongo_client()[UPLOAD_BATCH_DATABASE]
+
+
+def _public_batch(batch: dict[str, Any]) -> dict[str, Any]:
+    hidden_fields = {
+        "_id",
+        "content_sha256",
+        "idempotency_key_hash",
+        "processing_attempt_id",
+    }
+    return {key: value for key, value in batch.items() if key not in hidden_fields}
+
+
+def _batch_failure(database: Any, batch_id: str, attempt_id: str) -> None:
+    try:
+        database[UPLOAD_BATCH_COLLECTION].update_one(
+            {"batch_id": batch_id, "processing_attempt_id": attempt_id},
+            {
+                "$set": {
+                    "processing_status": "failed",
+                    "failure_reason": "entry_persistence_failed",
+                },
+                "$unset": {"processing_attempt_id": ""},
+            },
+        )
+    except PyMongoError as exc:
+        logger.error(
+            "Could not mark MasterList batch %s failed (%s)",
+            batch_id,
+            type(exc).__name__,
+        )
 
 
 @app.get("/masterlist/gaps", tags=["masterlist"])
@@ -151,4 +208,307 @@ def masterlist_suggestions(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MasterList reference data could not be loaded.",
+        ) from exc
+
+
+@app.post("/masterlist/upload", tags=["masterlist"])
+async def upload_masterlist(
+    file: UploadFile = File(...),
+    list_type: str | None = Form(default=None),
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=200,
+    ),
+) -> JSONResponse:
+    filename = safe_upload_filename(file.filename)
+    try:
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+    finally:
+        await file.close()
+
+    parsed = parse_masterlist_upload(filename, content, list_type)
+    upload_timestamp = datetime.now(timezone.utc)
+    key_value = idempotency_key.strip() if idempotency_key else None
+    if idempotency_key is not None and not key_value:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idempotency-Key must not be blank.",
+        )
+    idempotency_hash = (
+        sha256(key_value.encode("utf-8")).hexdigest() if key_value else None
+    )
+    content_hash = sha256(content).hexdigest()
+    batch = {
+        "filename": filename,
+        "list_type": parsed.list_type,
+        "upload_timestamp": upload_timestamp,
+        "row_count": parsed.row_count,
+        "column_names": parsed.column_names,
+        "product_identifiers": parsed.product_identifiers,
+        "source_urls": parsed.source_urls,
+        "processing_status": "rejected" if parsed.validation_errors else "processing",
+        "validation_errors": parsed.validation_errors,
+        "content_sha256": content_hash,
+    }
+    if idempotency_hash:
+        batch["idempotency_key_hash"] = idempotency_hash
+
+    try:
+        database = _local_upload_database()
+        ensure_upload_indexes(database)
+        batches = database[UPLOAD_BATCH_COLLECTION]
+        existing = (
+            batches.find_one({"idempotency_key_hash": idempotency_hash})
+            if idempotency_hash
+            else None
+        )
+        if existing:
+            if (
+                existing.get("content_sha256") != content_hash
+                or existing.get("list_type") != parsed.list_type
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency-Key was already used for different upload content.",
+                )
+            if existing.get("processing_status") == "completed":
+                return JSONResponse(
+                    status_code=status.HTTP_200_OK,
+                    content=jsonable_encoder(_public_batch(existing)),
+                )
+            if existing.get("processing_status") == "rejected":
+                return JSONResponse(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    content=jsonable_encoder(_public_batch(existing)),
+                )
+            if existing.get("processing_status") == "processing":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This upload batch is already processing.",
+                )
+            batch_id = existing["batch_id"]
+            upload_timestamp = existing.get("upload_timestamp", upload_timestamp)
+            attempt_id = str(uuid4())
+            batch.update(
+                {
+                    "batch_id": batch_id,
+                    "processing_status": "processing",
+                    "processing_attempt_id": attempt_id,
+                }
+            )
+            batches.update_one(
+                {"batch_id": batch_id},
+                {
+                    "$set": {
+                        "processing_status": "processing",
+                        "processing_attempt_id": attempt_id,
+                    },
+                    "$unset": {"failure_reason": ""},
+                },
+            )
+        else:
+            batch_id = str(uuid4())
+            batch.update({"_id": batch_id, "batch_id": batch_id})
+            attempt_id = None
+            if not parsed.validation_errors:
+                attempt_id = str(uuid4())
+                batch["processing_attempt_id"] = attempt_id
+            batches.insert_one(batch)
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "MasterList upload batch could not be initialized (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Upload batch could not be initialized in the local POC database.",
+        ) from exc
+
+    if parsed.validation_errors:
+        response = _public_batch(batch)
+        response.pop("content_sha256", None)
+        response.pop("idempotency_key_hash", None)
+        response.pop("processing_attempt_id", None)
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content=jsonable_encoder(response),
+        )
+
+    if attempt_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Upload batch could not be initialized.",
+        )
+
+    try:
+        total_entries = persist_uploaded_rows(
+            database,
+            batch_id,
+            parsed.list_type or "",
+            parsed.rows,
+            upload_timestamp,
+        )
+        batches.update_one(
+            {"batch_id": batch_id, "processing_attempt_id": attempt_id},
+            {
+                "$set": {
+                    "processing_status": "completed",
+                    "entry_count": total_entries,
+                },
+                "$unset": {"processing_attempt_id": "", "failure_reason": ""},
+            },
+        )
+        stored_batch = batches.find_one({"batch_id": batch_id})
+        if not stored_batch or stored_batch.get("processing_status") != "completed":
+            raise RuntimeError("batch_completion_not_confirmed")
+    except (PyMongoError, InvalidDocument, RuntimeError, ValueError) as exc:
+        _batch_failure(database, batch_id, attempt_id)
+        logger.error(
+            "MasterList upload entries failed for batch %s (%s)",
+            batch_id,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "message": "Uploaded entries could not be persisted.",
+                "batch_id": batch_id,
+                "failure_reason": "entry_persistence_failed",
+            },
+        ) from exc
+
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content=jsonable_encoder(_public_batch(stored_batch)),
+    )
+
+
+@app.get("/masterlist/batches", tags=["masterlist"])
+def list_masterlist_batches(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    try:
+        batches = _local_upload_database()[UPLOAD_BATCH_COLLECTION]
+        total = batches.count_documents({})
+        page = list(
+            batches.find(
+                {},
+                {
+                    "_id": 0,
+                    "batch_id": 1,
+                    "filename": 1,
+                    "list_type": 1,
+                    "row_count": 1,
+                    "processing_status": 1,
+                    "upload_timestamp": 1,
+                    "failure_reason": 1,
+                },
+            )
+            .sort("upload_timestamp", -1)
+            .skip(offset)
+            .limit(limit)
+        )
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "batches": page,
+        }
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not list MasterList batches (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList batches are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/batches/{batch_id}", tags=["masterlist"])
+def get_masterlist_batch(batch_id: str) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        batch = database[UPLOAD_BATCH_COLLECTION].find_one({"batch_id": batch_id})
+        if not batch:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="MasterList batch was not found.",
+            )
+        entries = database[UPLOAD_ENTRIES_COLLECTION]
+        verification_summary: dict[str, int] = {}
+        for entry in entries.find(
+            {"batch_id": batch_id},
+            {"_id": 0, "verification_status": 1},
+        ):
+            verification_status = entry.get("verification_status", "unknown")
+            verification_summary[verification_status] = (
+                verification_summary.get(verification_status, 0) + 1
+            )
+        result = _public_batch(batch)
+        result["total_entries"] = entries.count_documents({"batch_id": batch_id})
+        result["verification_status_summary"] = verification_summary
+        return result
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not read MasterList batch (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList batch is unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/batches/{batch_id}/entries", tags=["masterlist"])
+def list_masterlist_batch_entries(
+    batch_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    verification_status: str | None = Query(default=None, min_length=1, max_length=50),
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        batch = database[UPLOAD_BATCH_COLLECTION].find_one({"batch_id": batch_id})
+        if not batch:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="MasterList batch was not found.",
+            )
+        if batch.get("processing_status") in {"processing", "failed"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Entries are unavailable until batch persistence completes.",
+            )
+
+        query: dict[str, Any] = {"batch_id": batch_id}
+        if verification_status is not None:
+            query["verification_status"] = verification_status
+        entries = database[UPLOAD_ENTRIES_COLLECTION]
+        total = entries.count_documents(query)
+        page = list(
+            entries.find(query, {"_id": 0})
+            .sort("row_number", 1)
+            .skip(offset)
+            .limit(limit)
+        )
+        return {
+            "batch_id": batch_id,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "verification_status": verification_status,
+            "entries": page,
+        }
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not list MasterList batch entries (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList batch entries are unavailable.",
         ) from exc
