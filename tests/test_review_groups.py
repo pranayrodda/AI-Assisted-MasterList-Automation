@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 
 from fastapi.testclient import TestClient
+from pymongo.errors import PyMongoError
 
 from backend.app.main import app
 from backend.app.masterlist_upload_store import UPLOAD_ENTRIES_COLLECTION
@@ -614,3 +615,63 @@ def test_partial_group_failure_rolls_back_and_never_reports_success(
         for item in proposals_collection.documents
         if item["proposal_id"] in set(group["proposal_ids"])
     )
+
+
+def test_partial_group_decision_insert_failure_removes_inserted_decisions(
+    memory_client,
+    monkeypatch,
+) -> None:
+    database = memory_client["masterlist_automation_poc"]
+    seed_two_similar(database)
+    assert analyze_via_api().status_code == 200
+    group = group_for_field(list_groups(), "core_count")
+    group_id = group["group_id"]
+    proposals_collection = database[PROPOSAL_COLLECTION]
+    decisions_collection = database[DECISION_COLLECTION]
+    original_insert = decisions_collection.insert_one
+    insert_calls = {"count": 0}
+
+    def fail_second_insert(document, session=None):
+        insert_calls["count"] += 1
+        if insert_calls["count"] == 2:
+            raise PyMongoError("simulated decision insert failure")
+        return original_insert(document, session=session)
+
+    monkeypatch.setattr(decisions_collection, "insert_one", fail_second_insert)
+    body = group_decision_body(request_id="group-partial-insert")
+    with TestClient(app) as api:
+        failed = api.post(
+            f"/masterlist/review-groups/{group_id}/decision",
+            json=body,
+        )
+
+    assert failed.status_code == 503
+    assert insert_calls["count"] == 2
+    assert decisions_collection.documents == []
+    stored_proposals = {
+        item["proposal_id"]: item
+        for item in proposals_collection.documents
+        if item["proposal_id"] in set(group["proposal_ids"])
+    }
+    for proposal in stored_proposals.values():
+        assert proposal["review_status"] == "pending"
+        assert proposal["reviewed_at"] is None
+        assert proposal["reviewed_by"] is None
+        assert proposal["latest_decision_id"] is None
+    stored_group = next(
+        item
+        for item in database[REVIEW_GROUP_COLLECTION].documents
+        if item["group_id"] == group_id
+    )
+    assert stored_group["group_status"] == "pending"
+    assert "latest_group_decision_id" not in stored_group
+
+    monkeypatch.setattr(decisions_collection, "insert_one", original_insert)
+    with TestClient(app) as api:
+        retry = api.post(
+            f"/masterlist/review-groups/{group_id}/decision",
+            json=body,
+        )
+    assert retry.status_code == 200
+    assert retry.json()["group_status"] == "approved"
+    assert len(decisions_collection.documents) == 2

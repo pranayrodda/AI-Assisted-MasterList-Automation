@@ -1,6 +1,6 @@
 # AMD AI-Assisted MasterList Automation
 
-The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review; approvals authorize a future export but never modify uploaded entries, reference workbooks, or EPWD source records.
+The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records.
 
 ## Status at a glance
 
@@ -12,7 +12,7 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 | Approved official product-page fetching and evidence snapshots | **Implemented; initial allowlist** |
 | AMD CPU specification extraction and evidence-backed proposals | **Implemented; deterministic, no LLM** |
 | SME review, grouped approval, and versioned audit history | **Implemented; backend API, no frontend** |
-| MasterList export of approved corrections | **Planned** |
+| Approved-only MasterList export (XLSX/JSON), audit report, export history, downloads | **Implemented; backend API, local artifact storage** |
 | Local synthetic EPWD 3.0 generation and schema checks | **Implemented; retained development utility** |
 | Multi-vendor specification extractors | **Planned** |
 | Versioned reference knowledge base | **Planned** |
@@ -26,8 +26,9 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 3. **Reference workbook parsing** (`backend/app/hygiene/masterlist.py`) loads the configured workbook without writing to it. Its deterministic standardization functions are also used by the retained legacy pipeline.
 4. **Source evidence fetching** (`backend/app/source_fetching.py`, `backend/app/source_fetch_service.py`) validates product-page URLs against the configurable official-domain allowlist, checks robots.txt, pins DNS-resolved public IPs, fetches HTML without executing JavaScript, and stores immutable cleaned-text snapshots. Batch/job/source/snapshot persistence is limited to `masterlist_automation_poc`.
 5. **Specification extraction and comparison** (`backend/app/spec_extraction/`, `backend/app/spec_comparison.py`, `backend/app/proposal_service.py`) deterministically extracts supported AMD CPU attributes from existing cleaned-text snapshots through a pluggable extractor registry. Every verified attribute keeps exact supporting text and snapshot metadata; fabricated values fail validation. Comparisons use existing workbook field mappings and safe unit normalization, gate on exact SKU identity, and store proposals in `masterlist_automation_poc.extractions` and `masterlist_automation_poc.proposals` without modifying uploaded entries or snapshots.
-6. **SME review and audit history** (`backend/app/review_service.py`) records reviewer decisions (`APPROVE`, `REJECT`, `REQUEST_CHANGES`) in append-only `masterlist_automation_poc.decisions`, updates proposal review state with optimistic version checks, and derives compatible `masterlist_automation_poc.review_groups` without grouping different SKUs or different source evidence. Group decisions require every member proposal to be pending and compatible, use MongoDB transactions when supported, and otherwise roll back on failure rather than reporting partial success. Decisions authorize a future export; they never modify `uploaded_entries`, snapshots, or workbooks.
-7. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, source-fetch, proposal, and review endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, proposal, and review APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
+6. **SME review and audit history** (`backend/app/review_service.py`) records reviewer decisions (`APPROVE`, `REJECT`, `REQUEST_CHANGES`) in append-only `masterlist_automation_poc.decisions`, updates proposal review state with optimistic version checks, and derives compatible `masterlist_automation_poc.review_groups` without grouping different SKUs or different source evidence. Group decisions require every member proposal to be pending and compatible, use MongoDB transactions when supported, and otherwise roll back proposal/group changes and remove inserted decision records on failure rather than reporting partial success. Decisions authorize export; they never modify `uploaded_entries`, snapshots, or workbooks.
+7. **Approved-only export** (`backend/app/export_service.py`) reads uploaded entries and their proposals, selects only `review_status = approved`, re-validates each linked decision, proposal version, evidence, original value, target path, and conflict rules, then applies approved values to deep-copied records. It generates a new XLSX or JSON artifact with an optional audit report, stores export metadata and SHA-256 hashes in `masterlist_automation_poc.exports`, and writes files to a controlled local export directory outside Git. Export never modifies uploaded entries, snapshots, proposals, decisions, original files, or production databases.
+8. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, source-fetch, proposal, review, and export endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, proposal, review, and export APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
 
 The configured workbook is the only candidate source. The synthetic `processor_catalog` collection is never treated as reference knowledge. The workbook has no approval-status field; API responses therefore identify its approval status as `not_recorded_in_workbook`, and suggestions must not be interpreted as approved values.
 
@@ -36,7 +37,7 @@ The configured workbook is the only candidate source. The synthetic `processor_c
 ```text
 backend/
   app/
-    main.py                       # FastAPI health, upload, batch, gap, suggestion, fetch, proposal, and review endpoints
+    main.py                       # FastAPI health, upload, batch, gap, suggestion, fetch, proposal, review, and export endpoints
     config.py                     # Environment-based settings
     database/mongodb.py           # Local-only MongoDB connection guard and helpers
     masterlist_analyzer.py        # Allowlisted read-only gap analysis
@@ -53,6 +54,7 @@ backend/
     spec_comparison.py            # Field mapping, identity checks, and comparison statuses
     proposal_service.py           # Extraction/proposal persistence, indexes, batch analysis
     review_service.py             # SME decisions, audit history, grouped review, review indexes
+    export_service.py             # Approved-only XLSX/JSON export, conflict checks, audit, exports collection
     hygiene/
       masterlist.py               # Shared workbook parser; legacy standardization
       pipeline.py                 # Legacy opt-in hygiene writer
@@ -105,6 +107,7 @@ AMD-provided schemas, the data dictionary, and MasterList workbooks under `sampl
 | `SOURCE_FETCH_RATE_LIMIT_SECONDS` | Minimum interval between requests per approved domain | `1` |
 | `SOURCE_FETCH_CACHE_TTL_SECONDS` | Reuse window for successful snapshots | `86400` |
 | `SOURCE_FETCH_USER_AGENT` | HTTP User-Agent used by the fetcher | `AMD-MasterList-EvidenceBot/1.0` |
+| `MASTERLIST_EXPORT_DIR` | Local directory for generated export artifacts; keep outside Git | `~/.amd_masterlist_automation/exports` |
 
 The MasterList workbook is a local input and is excluded from Git. If it is absent or does not contain values for a requested field, the gap API marks matching `PENDING` and the suggestion API returns `REFERENCE_DATA_UNAVAILABLE`.
 
@@ -274,7 +277,7 @@ Proposals keep their original values, proposed values, evidence, snapshot refere
 
 The backend service exposes `reopen_proposal_with_revision` to transition `needs_changes` to `pending` with a new `proposal_version` after a revision is submitted. `approved` and `rejected` are terminal decisions for that proposal version. Previous decisions are never overwritten or deleted; a reversal requires a new proposal version or a future explicit superseding decision workflow. Decision records are append-only.
 
-Approval only authorizes a correction for a future export. It does not modify `uploaded_entries.original_fields`, any snapshot, any original workbook, or any EPWD/production database.
+Approval authorizes the correction to be applied by the export workflow described below. It does not modify `uploaded_entries.original_fields`, any snapshot, any original workbook, or any EPWD/production database.
 
 #### Record a proposal decision
 
@@ -357,7 +360,7 @@ Grouping is derived from stored proposals and refreshed during batch analysis, s
 
 The group decision endpoint accepts the same body shape as a proposal decision, with `expected_proposal_version` optional (when supplied it must match every proposal in the group; otherwise stored group versions are checked). It validates that every member proposal still exists, belongs to the complete current group membership, has compatible SKU/source evidence, is `pending`, and matches the expected version. It prevents mixed-SKU, mixed-source, partial, and partially reviewed group approvals. A successful decision creates one decision per proposal sharing one `group_decision_id` (and `group_id`, `scope: "group"`) so individual proposal traceability is preserved while recording one group decision reference. The group's `group_status`, `latest_group_decision_id`, `reviewed_at`, and `reviewed_by` are updated consistently. Group decisions support `APPROVE`, `REJECT`, and `REQUEST_CHANGES` with the same reason requirements.
 
-If the local MongoDB deployment supports transactions (replica set/mongos), group updates and decision inserts run in one transaction. If transactions are unavailable, the service validates all members first, applies conditional updates, then records decisions and the group update, and rolls back applied proposal/group state on failure. A partial group failure returns HTTP 409 (conflict) or HTTP 503 and never reports success; if automatic rollback itself cannot be confirmed, the API returns HTTP 503 with a manual-reconciliation message.
+If the local MongoDB deployment supports transactions (replica set/mongos), group updates and decision inserts run in one transaction. If transactions are unavailable, the service validates all members first, applies conditional updates, then records the group update and decisions, and on failure rolls back applied proposal/group state and deletes decision records inserted during the failed attempt. A partial group failure returns HTTP 409 (conflict) or HTTP 503 and never reports success; if automatic rollback itself cannot be confirmed, the API returns HTTP 503 with a manual-reconciliation message.
 
 Example group response item:
 
@@ -475,7 +478,7 @@ Indexes added: unique `decisions.decision_id`; unique `(request_id, proposal_id)
 - **Optimistic concurrency:** proposal updates are conditional on `proposal_id`, `expected_proposal_version`, and the current `review_status`. Two concurrent conflicting decisions on the same proposal version cannot both succeed; the loser receives HTTP 409. Group decisions validate every member version and require every member to still be `pending`.
 - **Request idempotency:** `request_id` is persisted in each decision and protected by a unique `(request_id, proposal_id)` index. Retrying the exact same request returns the stored outcome with `idempotent: true` and creates no duplicate decision. Reusing a `request_id` for a different proposal, action, reviewer, reason, version, or group returns HTTP 409.
 - **Decision versions:** each proposal's decisions increment `decision_version` under a unique `(proposal_id, decision_version)` index. Historical decisions are append-only and returned chronologically.
-- **Failure safety:** for a single proposal, if decision history cannot be inserted after the proposal update, the proposal review state is restored and HTTP 503 is returned. For groups, a supported MongoDB transaction is used when available; otherwise applied proposal/group changes are rolled back on failure, and partial group approval is never reported as successful.
+- **Failure safety:** for a single proposal, if decision history cannot be inserted after the proposal update, the proposal review state is restored and HTTP 503 is returned. For groups, a supported MongoDB transaction is used when available; otherwise applied proposal/group changes are rolled back and decision records inserted during the failed attempt are removed on failure, and partial group approval is never reported as successful.
 
 #### Review API authentication limitation
 
@@ -483,7 +486,121 @@ This local POC has no authentication or authorization layer. `reviewer_id` is su
 
 #### Future frontend integration
 
-All review endpoints return JSON-friendly pagination and stable IDs intended for a future React review UI. Proposal responses include review state and embedded decision; group responses include `original_value`, `proposed_value`, `evidence_summary`, `affected_proposal_count`, and `review_status`; history responses expose chronological decisions with evidence references. The future UI should render exact `supporting_text` and snapshot metadata, use `expected_proposal_version` from the loaded proposal, generate a UUID `request_id` per user action, surface HTTP 409 conflicts for reload, and never offer an auto-approve action. No frontend review code or MasterList export is implemented in Task 5.
+All review endpoints return JSON-friendly pagination and stable IDs intended for a future React review UI. Proposal responses include review state and embedded decision; group responses include `original_value`, `proposed_value`, `evidence_summary`, `affected_proposal_count`, and `review_status`; history responses expose chronological decisions with evidence references. The future UI should render exact `supporting_text` and snapshot metadata, use `expected_proposal_version` from the loaded proposal, generate a UUID `request_id` per user action, surface HTTP 409 conflicts for reload, and never offer an auto-approve action. No frontend review or export UI code is implemented.
+
+### Export approved corrections
+
+```text
+POST /masterlist/batches/{batch_id}/export
+GET  /masterlist/exports/{export_id}/download
+```
+
+`POST /masterlist/batches/{batch_id}/export` is synchronous and bounded for the POC. It requires a completed batch (incomplete or failed batches return HTTP 409, unknown batches HTTP 404) and accepts:
+
+```json
+{
+  "format": "xlsx",
+  "include_audit": true,
+  "request_id": "optional-idempotency-key"
+}
+```
+
+`format` must be `xlsx` or `json`; unsupported formats return HTTP 422. `include_audit` defaults to `true`. `request_id` is optional and may alternatively be supplied with the `Idempotency-Key` header; if both are supplied they must match. A successful export returns HTTP 200 with the export ID, status, format, record count, correction count, content hash, decision-set hash, approved decision IDs, audit reference, and download URL when ready:
+
+```json
+{
+  "export_id": "<export-uuid>",
+  "batch_id": "<batch-uuid>",
+  "format": "xlsx",
+  "include_audit": true,
+  "status": "ready",
+  "record_count": 2,
+  "correction_count": 1,
+  "content_hash": "<sha256-of-primary-file-bytes>",
+  "decision_set_hash": "<sha256-of-canonical-decision-set>",
+  "approved_decision_ids": ["<decision-id>"],
+  "audit_reference": "worksheet:Audit",
+  "download_url": "/masterlist/exports/<export-uuid>/download",
+  "created_at": "2026-12-22T12:45:00Z",
+  "idempotent": false
+}
+```
+
+For JSON exports with an audit, `audit_reference` is `json:audit`; when `include_audit` is `false` it is `null`.
+
+#### Approved-only correction behavior
+
+- Only proposals with `review_status = approved` are considered. `pending`, `rejected`, and `needs_changes` proposals are ignored and counted in the audit summary.
+- Each approved proposal must have its linked SME decision (`latest_decision_id`), the decision must be an `APPROVE` resulting in `approved`, the proposal and decision versions must agree, batch/evidence/snapshot references must match, and the stored evidence must support the proposed value.
+- Approved values are applied to deep copies of `original_fields`; top-level fields and dot-separated nested object fields are supported. Unrelated fields, nested objects, and arrays remain unchanged.
+- `uploaded_entries.original_fields`, snapshots, proposals, decisions, original workbooks, and synthetic/production databases are never modified by export.
+
+#### Conflict detection
+
+Before generating any file or export metadata, export validates every approved proposal and blocks with HTTP 409 and a safe conflict summary when any of the following is detected:
+
+- Multiple approved proposals with conflicting values for the same entry and field (`conflicting_approved_values`).
+- Duplicate approved proposals targeting the same entry and field with the same value (`duplicate_approval_reference`).
+- An approved proposal references an uploaded entry that does not exist (`missing_entry`).
+- The proposal's `original_value` does not match the uploaded entry's current original value (`original_value_mismatch`).
+- Missing, invalid, stale, or duplicate SME decision references (`missing_decision`, `invalid_decision`, `stale_approval_reference`, `duplicate_approval_reference`).
+- Proposal and decision versions do not agree (`decision_version_mismatch`).
+- Unsupported field paths (`unsupported_field_path`), including missing fields, empty segments, and unsafe path segments.
+- Ambiguous nested updates (`ambiguous_nested_update`), including bracket/index syntax, array traversal, scalar traversal, and overlapping parent/child updates.
+- Missing proposed value or missing/unverified/unsupported evidence (`missing_proposed_value`, `missing_evidence`, `evidence_not_verified`, `proposed_value_not_supported`).
+- Invalid, duplicate, ambiguous, or incomplete sheet metadata (`invalid_sheet_metadata`, `ambiguous_sheet_metadata`, `incomplete_sheet_metadata`).
+
+Conflict responses have the shape `{"message": "Export blocked: approved corrections have conflicts.", "batch_id": ..., "conflict_count": ..., "conflicts": [{"code": ..., "message": ..., "proposal_id": ..., "uploaded_entry_id": ..., "field_path": ...}]}`. Export never silently chooses one correction, never writes a partial artifact, and never records export metadata when conflicts exist. All original records remain unchanged.
+
+#### XLSX and JSON formats
+
+- **XLSX** is generated as a new workbook with `openpyxl`. Column names, original row order, unrelated columns, and nested values serialized as compact JSON are preserved. The default sheet name comes from batch `sheet_name`, else sanitized `list_type`, else `MasterList`. If the batch document contains `sheets` or `sheet_metadata`, each sheet's `name`/`sheet_name`, `columns`/`column_names`, and record selectors (`row_numbers`, `entry_ids`/`uploaded_entry_ids`, or `list_type`) are used to reconstruct multiple sheets; every stored record must be assigned exactly once and duplicate/overlapping sheets are rejected. No sheet names or layout are invented. Formula injection is prevented by writing untrusted strings as text with a leading apostrophe when they begin with (or after whitespace begin with) `=`, `+`, `-`, `@`, or a tab/CR; illegal XML control characters are stripped. The original uploaded workbook is never opened or overwritten.
+- **JSON** is UTF-8 with `ensure_ascii=False`. It preserves original field names, record order, nested objects, and arrays, applies approved changes to copies, and serializes supported BSON/date values safely (datetime/date to ISO strings, ObjectId/Decimal/Decimal128 to strings, bytes to base64). It contains no `_id`, credentials, internal MongoDB metadata, or unrelated database fields.
+
+##### XLSX formatting limitation
+
+The upload pipeline stores parsed entries, not original workbook bytes, styles, formulas, macros, merged cells, column widths, or form validation. Export therefore creates a clean data workbook and cannot preserve those elements exactly. Today's upload parser also does not persist per-sheet source metadata, so a normal upload is exported as a single data sheet unless sheet metadata is present on the batch document; incomplete metadata blocks export with HTTP 409 instead of guessing. Exact original-workbook reconstruction is not implemented.
+
+#### Audit report
+
+When `include_audit` is `true`, XLSX exports include an `Audit` worksheet (renamed with a numeric suffix only if collision requires it; `audit_reference` reflects the actual sheet title) and JSON exports include a root `audit` object. The audit contains a summary and one correction record per applied change.
+
+Summary keys: `total_records`, `approved_corrections_applied`, `unchanged_records`, `pending_proposals_ignored`, `rejected_proposals_ignored`, `needs_changes_proposals_ignored`, and `export_timestamp`.
+
+Each applied correction includes `export_id`, `batch_id`, `proposal_id`, `uploaded_entry_id`, `field_path`, `source_field`, `target_path`, `original_value`, `approved_value`, `reviewer_id`, `approval_timestamp`, `decision_id`, `proposal_version`, `source_url`, `snapshot_id`, and `evidence_reference`.
+
+Example audit correction record:
+
+```json
+{
+  "export_id": "<export-uuid>",
+  "batch_id": "<batch-uuid>",
+  "proposal_id": "<proposal-uuid>",
+  "uploaded_entry_id": "entry-1",
+  "field_path": "core_count",
+  "source_field": "No.ofCores",
+  "target_path": "No.ofCores",
+  "original_value": "64",
+  "approved_value": "96",
+  "reviewer_id": "sme_001",
+  "approval_timestamp": "2026-12-22T12:30:00Z",
+  "decision_id": "<decision-uuid>",
+  "proposal_version": 1,
+  "source_url": "https://www.amd.com/en/products/processors/server/epyc/9004/amd-epyc-9654",
+  "snapshot_id": "<snapshot-id>",
+  "evidence_reference": "<extraction-id>:core_count"
+}
+```
+
+#### Export history and idempotency
+
+Export metadata is stored in `masterlist_automation_poc.exports` with: `export_id`, `batch_id`, `format`, `include_audit`, `created_at`, `record_count`, `correction_count`, `status` (`ready`), `content_hash` (SHA-256 of generated primary file bytes), `audit_reference`, `approved_decision_ids`, `decision_set_hash` (SHA-256 of the canonical sorted `{decision_id, proposal_id, proposal_version}` set), `stored_filename`, `byte_size`, `summary`, and optional `request_id`. Indexes include unique `export_id`, unique sparse `request_id`, `(batch_id, created_at)` history lookup, and `(batch_id, format, include_audit, decision_set_hash)` reuse lookup.
+
+Every distinct approved decision set produces a new `export_id`; previous export metadata and files are preserved and never overwritten. Retrying with the same `request_id` for the same batch/format/audit setting returns the existing export with `idempotent: true`; reusing that `request_id` for a different request returns HTTP 409. Exporting the same batch/format/audit setting with an unchanged decision set also reuses the ready export idempotently. Generated files are written via a temporary file and atomic replace; if metadata insertion fails, the generated file is removed and the request fails with HTTP 503/409 rather than leaving an unlinked artifact.
+
+#### Download and security safeguards
+
+`GET /masterlist/exports/{export_id}/download` returns the generated XLSX or JSON with the matching Content-Type and a safe `Content-Disposition` filename. Unknown exports return HTTP 404; non-ready exports, missing files, invalid stored filenames, path traversal attempts, and content-hash mismatches return HTTP 409. Only basename filenames inside the configured `MASTERLIST_EXPORT_DIR` are served; arbitrary local files cannot be read. Export files default to `~/.amd_masterlist_automation/exports` (outside the Git repository). The only new MongoDB writes are export metadata in `masterlist_automation_poc.exports`; existing local-MongoDB loopback guards remain enforced, no external AI calls are made, and no frontend code is added.
 
 ### Read upload batches and entries
 
@@ -559,14 +676,14 @@ These commands have local MongoDB guards. Do not use the legacy writer as the Ma
 
 ## Next steps
 
-1. **React review UI:** build a review interface over the proposal, review-group, and audit-history APIs showing original values, proposed values, comparison status, group evidence, and exact snapshot evidence.
+1. **React review and export UI:** build a review interface over the proposal, review-group, audit-history, and export APIs showing original values, proposed values, comparison status, group evidence, exact snapshot evidence, conflict summaries, and export downloads.
 2. **Reviewed-proposal revision endpoint:** expose the backend `needs_changes` → `pending` transition with a new proposal version after a revised proposal is submitted.
-3. **MasterList export:** write approved corrections to a separate output artifact without modifying uploaded MasterList records or workbooks.
+3. **Export enhancements (planned):** capture original workbook sheet metadata and layout during upload for exact multi-sheet reconstruction, add authenticated export authorization, and add durable asynchronous export/reconciliation for large batches.
 4. **Additional official-source extractors:** implement Intel, Dell, AWS, Azure, and GCP extractors behind the existing pluggable interface.
 5. **Versioned reference knowledge:** store provenance, source evidence, approval state, and revisions in a governed reference store; the current workbook has no version or approval metadata.
 6. **Discovery and operations hardening:** add approved discovery connectors and durable job processing/reconciliation.
 
-Approved proposals authorize a future export only. They do not modify uploaded entries, snapshots, or workbooks, and no export is implemented yet.
+Approved corrections are applied only by the export workflow to in-memory copies and newly generated output files. Export does not modify uploaded entries, snapshots, proposals, decisions, or workbooks.
 
 ## Tests
 
@@ -576,7 +693,7 @@ Run the full suite from the repository root:
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure rollback, original-value preservation, synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by tests.
+The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure and decision-insert rollback, original-value preservation, approved-only XLSX/JSON export, pending/rejected/needs-changes filtering, multiple approved fields per entry, conflict detection (conflicting values, duplicate approvals, missing entries, original-value mismatch, missing/invalid decisions, version mismatch, unsupported/ambiguous paths, overlapping updates, incomplete sheet metadata), nested JSON updates, multi-sheet export from metadata, audit completeness, export history and decision-set identity, idempotent retries, download API errors and path-traversal protection, integrity hash checks, unsupported formats, database write isolation, Excel formula injection prevention, export content hashing, synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by automated tests. The Task 5 grouped-approval fallback was additionally checked against a disposable local standalone MongoDB database (successful group approval, simulated second-decision insert failure rollback, and retry); that disposable database was removed after the check and existing local databases were left untouched.
 
 ## Known limitations
 
@@ -585,9 +702,11 @@ The suite covers API validation, read-only gap/suggestion behavior, candidate ra
 - Candidate scoring is lexical and deterministic; domain-specific evidence beyond the listed metadata and identifiers is not considered.
 - The upload endpoint handles one recognized list type per file. JSON field values retain their JSON types and nested structures; XLSX cells are retained as text by the current workbook reader. Entry row numbers are 1-based data-row ordinals (the XLSX header is not counted). The upload stores the source URL exactly in each entry; only the batch summary and fetcher canonical URL remove query strings and fragments. Evidence fetching is limited to initial configured hosts; specification extraction is a separate deterministic step limited to AMD CPU pages.
 - Specification extraction currently supports AMD CPU product pages only and relies on deterministic labels and patterns in stored cleaned page text. Pages that render specifications only through JavaScript, use unmodeled layouts, or omit labels can remain unverified.
-- Proposals are suggestions backed by snapshot evidence; they do not prove the official page is current or authoritative. Review decisions are recorded with a request-supplied, unauthenticated `reviewer_id`; frontend review UI, revised-proposal HTTP endpoint, MasterList export, versioned reference store, and automatic correction are not implemented.
+- Proposals are suggestions backed by snapshot evidence; they do not prove the official page is current or authoritative. Review decisions are recorded with a request-supplied, unauthenticated `reviewer_id`; frontend review/export UI, revised-proposal HTTP endpoint, versioned reference store, and production authorization are not implemented.
 - Extraction idempotency includes the parser version, while proposal idempotency is keyed to batch, snapshot, entry, and field. A new snapshot can produce a new set of proposals; a new parser version for the same snapshot creates a new extraction record but reuses existing proposals.
 - Fetch jobs are process-background tasks rather than durable queue workers. A process restart can leave a job in `processing`; no job recovery/reconciliation endpoint is implemented yet.
 - Site terms and robots policies can change; administrators must maintain the domain allowlist and review terms. The fetcher does not establish that page content is official beyond the configured hostname, and source-domain approval is still configuration rather than an SME workflow.
-- Group decisions use MongoDB transactions when supported; otherwise a fallback validates all members and rolls back applied changes on failure. Rare storage failures during the final append-only decision insert can require manual reconciliation, which is reported as HTTP 503 rather than success.
-- Reference discovery, source approval workflow, revised-proposal HTTP endpoint, MasterList export, and a production-grade UI are planned, not implemented.
+- Group decisions use MongoDB transactions when supported; otherwise a fallback validates all members, rolls back applied proposal/group changes and removes inserted decision records on failure. Rare storage failures during rollback itself can still require manual reconciliation, reported as HTTP 503 rather than success.
+- Export reconstructs data workbooks from stored parsed entries only. Original workbook bytes, styles, formulas, macros, merged cells, column widths, and data validation are not stored or recovered; formatting preservation is not guaranteed. The upload parser currently does not persist per-sheet metadata, so a normal upload exports as a single data sheet (named from batch `sheet_name`, sanitized `list_type`, or `MasterList`); multi-sheet reconstruction is available only when complete and unambiguous `sheets`/`sheet_metadata` exists on the batch document, otherwise export blocks with HTTP 409 rather than guessing. Sheet names and layout are not invented.
+- Export is synchronous and writes artifacts to a single local export directory; it is not a durable object store or distributed worker. Export metadata is recorded only in `masterlist_automation_poc.exports`; generated files are linked to metadata by `stored_filename` and verified by SHA-256 on download. Export has no separate authentication/authorization layer beyond the local-only MongoDB guard and request validation; do not expose download files or export APIs as production-grade access control without adding authenticated identity and authorization.
+- Reference discovery, source approval workflow, revised-proposal HTTP endpoint, workbook-layout-preserving export, export frontend UI, and a production-grade UI are planned, not implemented.

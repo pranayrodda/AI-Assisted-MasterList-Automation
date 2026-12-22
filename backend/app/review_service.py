@@ -716,11 +716,23 @@ def _apply_group_fallback(
     decisions_collection = database[DECISION_COLLECTION]
     groups_collection = database[REVIEW_GROUP_COLLECTION]
     applied: list[dict[str, Any]] = []
+    inserted_decisions: list[dict[str, Any]] = []
     group_restored_state: tuple[dict[str, Any], list[str]] | None = None
     group_updated = False
 
     def rollback() -> bool:
         ok = True
+        delete_one = getattr(decisions_collection, "delete_one", None)
+        if delete_one is not None:
+            for decision in reversed(inserted_decisions):
+                result = delete_one(
+                    {"decision_id": decision.get("decision_id")}
+                )
+                if (
+                    result is None
+                    or getattr(result, "deleted_count", 0) != 1
+                ):
+                    ok = False
         for plan in reversed(applied):
             restored = _restore_document_state(
                 proposals_collection,
@@ -779,6 +791,7 @@ def _apply_group_fallback(
 
         for plan in plans:
             decisions_collection.insert_one(plan["decision"])
+            inserted_decisions.append(plan["decision"])
     except ReviewError:
         if not rollback():
             raise ReviewError(
@@ -806,7 +819,7 @@ def _apply_group_fallback(
             ) from exc
         raise ReviewError(
             503,
-            "Group decision could not be applied; any partial proposal changes were rolled back.",
+            "Group decision could not be applied; any partial changes were rolled back.",
         ) from exc
 
 

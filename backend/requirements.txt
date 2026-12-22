@@ -6,5 +6,6 @@ python-multipart>=0.0.9,<1
 jsonschema
 scikit-learn>=1.7,<2
 rapidfuzz>=3.9,<4
+openpyxl>=3.1,<4
 pytest
 httpx2

@@ -291,7 +291,7 @@ class MemoryMongoClient:
 
 
 @pytest.fixture
-def memory_client(monkeypatch) -> MemoryMongoClient:
+def memory_client(monkeypatch, tmp_path) -> MemoryMongoClient:
     from backend.app.main import app  # noqa: F401
 
     client = MemoryMongoClient()
@@ -304,6 +304,7 @@ def memory_client(monkeypatch) -> MemoryMongoClient:
         lambda: Settings(
             mongodb_uri="mongodb://127.0.0.1:27017",
             official_source_domains=ALLOWED,
+            export_directory=str(tmp_path / "exports"),
         ),
     )
     return client

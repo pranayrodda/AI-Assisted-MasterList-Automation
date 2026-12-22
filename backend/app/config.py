@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from pydantic import BaseModel, Field
 
@@ -20,6 +21,9 @@ class Settings(BaseModel):
     source_fetch_rate_limit_seconds: float = Field(default=1.0, ge=0, le=60)
     source_fetch_cache_ttl_seconds: int = Field(default=86400, ge=0)
     source_fetch_user_agent: str = "AMD-MasterList-EvidenceBot/1.0"
+    export_directory: str = str(
+        Path.home() / ".amd_masterlist_automation" / "exports"
+    )
 
 
 def get_settings() -> Settings:
@@ -65,5 +69,9 @@ def get_settings() -> Settings:
         source_fetch_user_agent=os.getenv(
             "SOURCE_FETCH_USER_AGENT",
             "AMD-MasterList-EvidenceBot/1.0",
+        ),
+        export_directory=os.getenv(
+            "MASTERLIST_EXPORT_DIR",
+            str(Path.home() / ".amd_masterlist_automation" / "exports"),
         ),
     )

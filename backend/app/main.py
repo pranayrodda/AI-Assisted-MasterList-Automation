@@ -19,12 +19,17 @@ from fastapi import (
     status,
 )
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field as PydanticField, field_validator, model_validator
 from pymongo.errors import PyMongoError
 
 from .config import Settings, get_settings
+from .export_service import (
+    ExportError,
+    create_batch_export,
+    read_export_download,
+)
 from .database.mongodb import (
     close_mongo_client,
     get_mongo_client,
@@ -113,6 +118,22 @@ class ReviewGroupDecisionRequest(_DecisionRequestBase):
         default=None,
         ge=1,
     )
+
+
+class ExportRequest(BaseModel):
+    format: Literal["xlsx", "json"] = "xlsx"
+    include_audit: bool = True
+    request_id: str | None = PydanticField(default=None, max_length=200)
+
+    @field_validator("request_id")
+    @classmethod
+    def _strip_request_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("must not be blank")
+        return stripped
 
 
 @asynccontextmanager
@@ -924,4 +945,96 @@ def list_masterlist_batch_decisions(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Batch decisions are unavailable.",
+        ) from exc
+
+
+@app.post("/masterlist/batches/{batch_id}/export", tags=["masterlist"])
+def export_masterlist_batch(
+    batch_id: str,
+    request: ExportRequest,
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=200,
+    ),
+) -> dict[str, Any]:
+    try:
+        header_request_id = (
+            idempotency_key.strip() if idempotency_key is not None else None
+        )
+        if idempotency_key is not None and not header_request_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Idempotency-Key must not be blank.",
+            )
+        if (
+            request.request_id is not None
+            and header_request_id is not None
+            and request.request_id != header_request_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Body request_id and Idempotency-Key must match when both are supplied.",
+            )
+        database = _local_upload_database()
+        settings = get_settings()
+        return create_batch_export(
+            database,
+            batch_id,
+            export_format=request.format,
+            include_audit=request.include_audit,
+            export_directory=settings.export_directory,
+            request_id=request.request_id or header_request_id,
+        )
+    except ExportError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError, OSError) as exc:
+        logger.error(
+            "MasterList export failed (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList export could not be completed.",
+        ) from exc
+
+
+@app.get("/masterlist/exports/{export_id}/download", tags=["masterlist"])
+def download_masterlist_export(export_id: str) -> Response:
+    try:
+        database = _local_upload_database()
+        settings = get_settings()
+        content, media_type, filename = read_export_download(
+            database,
+            export_id,
+            export_directory=settings.export_directory,
+        )
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+    except ExportError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError, OSError) as exc:
+        logger.error(
+            "MasterList export download failed (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList export download is unavailable.",
         ) from exc
