@@ -10,6 +10,16 @@ class Settings(BaseModel):
     mongodb_hygiene_database: str = "compute_benchmark_hygiene_synthetic"
     masterlist_path: str = "sample_data/MasterList_v3.xlsx"
     mongodb_server_selection_timeout_ms: int = Field(default=5000, gt=0)
+    official_source_domains: str = (
+        "amd.com,intel.com,dell.com,aws.amazon.com,"
+        "learn.microsoft.com,cloud.google.com"
+    )
+    source_fetch_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    source_fetch_max_bytes: int = Field(default=2 * 1024 * 1024, gt=0, le=20 * 1024 * 1024)
+    source_fetch_retry_attempts: int = Field(default=3, ge=1, le=5)
+    source_fetch_rate_limit_seconds: float = Field(default=1.0, ge=0, le=60)
+    source_fetch_cache_ttl_seconds: int = Field(default=86400, ge=0)
+    source_fetch_user_agent: str = "AMD-MasterList-EvidenceBot/1.0"
 
 
 def get_settings() -> Settings:
@@ -29,5 +39,31 @@ def get_settings() -> Settings:
         ),
         mongodb_server_selection_timeout_ms=int(
             os.getenv("MONGODB_SERVER_SELECTION_TIMEOUT_MS", "5000")
+        ),
+        official_source_domains=os.getenv(
+            "OFFICIAL_SOURCE_DOMAINS",
+            (
+                "amd.com,intel.com,dell.com,aws.amazon.com,"
+                "learn.microsoft.com,cloud.google.com"
+            ),
+        ),
+        source_fetch_timeout_seconds=float(
+            os.getenv("SOURCE_FETCH_TIMEOUT_SECONDS", "10")
+        ),
+        source_fetch_max_bytes=int(
+            os.getenv("SOURCE_FETCH_MAX_BYTES", str(2 * 1024 * 1024))
+        ),
+        source_fetch_retry_attempts=int(
+            os.getenv("SOURCE_FETCH_RETRY_ATTEMPTS", "3")
+        ),
+        source_fetch_rate_limit_seconds=float(
+            os.getenv("SOURCE_FETCH_RATE_LIMIT_SECONDS", "1")
+        ),
+        source_fetch_cache_ttl_seconds=int(
+            os.getenv("SOURCE_FETCH_CACHE_TTL_SECONDS", "86400")
+        ),
+        source_fetch_user_agent=os.getenv(
+            "SOURCE_FETCH_USER_AGENT",
+            "AMD-MasterList-EvidenceBot/1.0",
         ),
     )

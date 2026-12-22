@@ -7,7 +7,17 @@ from typing import Any
 from uuid import uuid4
 
 from bson.errors import InvalidDocument
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,6 +47,13 @@ from .masterlist_upload_store import (
     UPLOAD_ENTRIES_COLLECTION,
     ensure_upload_indexes,
     persist_uploaded_rows,
+)
+from .source_fetch_service import (
+    FETCH_JOB_COLLECTION,
+    collect_batch_sources,
+    create_fetch_job,
+    ensure_source_indexes,
+    run_source_fetch_job,
 )
 
 logging.basicConfig(
@@ -511,4 +528,108 @@ def list_masterlist_batch_entries(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MasterList batch entries are unavailable.",
+        ) from exc
+
+
+@app.post(
+    "/masterlist/batches/{batch_id}/fetch-sources",
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["masterlist"],
+)
+def fetch_masterlist_sources(
+    batch_id: str,
+    background_tasks: BackgroundTasks,
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        batch = database[UPLOAD_BATCH_COLLECTION].find_one({"batch_id": batch_id})
+        if not batch:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="MasterList batch was not found.",
+            )
+        if batch.get("processing_status") != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Sources can only be fetched for completed batches.",
+            )
+
+        settings = get_settings()
+        entries = list(
+            database[UPLOAD_ENTRIES_COLLECTION].find(
+                {"batch_id": batch_id},
+                {
+                    "_id": 0,
+                    "source_url": 1,
+                    "list_type": 1,
+                    "product_key": 1,
+                },
+            )
+        )
+        sources, validation_errors = collect_batch_sources(entries, settings)
+        ensure_source_indexes(database)
+        job_id = create_fetch_job(
+            database,
+            batch_id,
+            sources,
+            validation_errors,
+            refresh,
+        )
+        background_tasks.add_task(
+            run_source_fetch_job,
+            database,
+            job_id,
+            sources,
+            settings,
+            refresh,
+        )
+        return {
+            "job_id": job_id,
+            "status": "queued",
+            "total_sources": len(sources) + sum(validation_errors.values()),
+        }
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not enqueue source fetching (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Source fetching could not be queued.",
+        ) from exc
+
+
+@app.get("/masterlist/fetch-jobs/{job_id}", tags=["masterlist"])
+def get_masterlist_fetch_job(job_id: str) -> dict[str, Any]:
+    try:
+        job = _local_upload_database()[FETCH_JOB_COLLECTION].find_one(
+            {"job_id": job_id},
+            {
+                "_id": 0,
+                "job_id": 1,
+                "batch_id": 1,
+                "status": 1,
+                "total_sources": 1,
+                "completed": 1,
+                "failed": 1,
+                "cached": 1,
+                "error_summary": 1,
+                "created_at": 1,
+                "started_at": 1,
+                "completed_at": 1,
+            },
+        )
+        if not job:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Fetch job was not found.",
+            )
+        return job
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not read source-fetch job (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Source-fetch job is unavailable.",
         ) from exc
