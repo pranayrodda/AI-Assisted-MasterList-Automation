@@ -1,6 +1,6 @@
 # AMD AI-Assisted MasterList Automation
 
-The current objective is to reduce manual MasterList maintenance. The implemented workflow finds values in the local synthetic EPWD 3.0 MongoDB database that are not represented in the configured MasterList workbook, then ranks possible workbook matches for human review. Separately, approved product pages can be fetched into immutable evidence snapshots. Neither workflow decides that a value is correct or automatically updates an uploaded entry, reference workbook, or EPWD source record.
+The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, and background fetching of allowlisted official product pages into immutable evidence snapshots. Task 4 adds deterministic, evidence-backed specification extraction from those snapshots and correction proposals for human review. Neither workflow decides that a value is correct or automatically updates an uploaded entry, reference workbook, or EPWD source record.
 
 ## Status at a glance
 
@@ -10,8 +10,9 @@ The current objective is to reduce manual MasterList maintenance. The implemente
 | RapidFuzz candidate suggestions | **Implemented** |
 | MasterList XLSX/JSON upload, entry persistence, and batch APIs | **Implemented** |
 | Approved official product-page fetching and evidence snapshots | **Implemented; initial allowlist** |
+| AMD CPU specification extraction and evidence-backed proposals | **Implemented; deterministic, no LLM** |
 | Local synthetic EPWD 3.0 generation and schema checks | **Implemented; retained development utility** |
-| Broader reference discovery and evidence interpretation | **Planned** |
+| Multi-vendor specification extractors | **Planned** |
 | SME review and approval workflow | **Planned** |
 | Versioned reference knowledge base | **Planned** |
 | Frontend for MasterList automation | **Not in scope** |
@@ -23,7 +24,8 @@ The current objective is to reduce manual MasterList maintenance. The implemente
 2. **Candidate matching** (`backend/app/masterlist_suggestions.py`) only considers values reported as `UNMATCHED` or `AMBIGUOUS`. RapidFuzz ranks workbook-derived candidates; identifier guards and available metadata checks reduce unsafe matches. Suggestions require human verification.
 3. **Reference workbook parsing** (`backend/app/hygiene/masterlist.py`) loads the configured workbook without writing to it. Its deterministic standardization functions are also used by the retained legacy pipeline.
 4. **Source evidence fetching** (`backend/app/source_fetching.py`, `backend/app/source_fetch_service.py`) validates product-page URLs against the configurable official-domain allowlist, checks robots.txt, pins DNS-resolved public IPs, fetches HTML without executing JavaScript, and stores immutable cleaned-text snapshots. Batch/job/source/snapshot persistence is limited to `masterlist_automation_poc`.
-5. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health and MasterList endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, and source-fetch APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
+5. **Specification extraction and comparison** (`backend/app/spec_extraction/`, `backend/app/spec_comparison.py`, `backend/app/proposal_service.py`) deterministically extracts supported AMD CPU attributes from existing cleaned-text snapshots through a pluggable extractor registry. Every verified attribute keeps exact supporting text and snapshot metadata; fabricated values fail validation. Comparisons use existing workbook field mappings and safe unit normalization, gate on exact SKU identity, and store proposals in `masterlist_automation_poc.extractions` and `masterlist_automation_poc.proposals` without modifying uploaded entries or snapshots.
+6. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, source-fetch, and proposal endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, and proposal APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
 
 The configured workbook is the only candidate source. The synthetic `processor_catalog` collection is never treated as reference knowledge. The workbook has no approval-status field; API responses therefore identify its approval status as `not_recorded_in_workbook`, and suggestions must not be interpreted as approved values.
 
@@ -32,7 +34,7 @@ The configured workbook is the only candidate source. The synthetic `processor_c
 ```text
 backend/
   app/
-    main.py                       # FastAPI health, upload, batch, gap, and suggestion endpoints
+    main.py                       # FastAPI health, upload, batch, gap, suggestion, fetch, and proposal endpoints
     config.py                     # Environment-based settings
     database/mongodb.py           # Local-only MongoDB connection guard and helpers
     masterlist_analyzer.py        # Allowlisted read-only gap analysis
@@ -41,6 +43,13 @@ backend/
     masterlist_upload_store.py    # Batch lifecycle, entry persistence, and indexes
     source_fetching.py            # URL validation, pinned HTTPS, robots, retries, parsing
     source_fetch_service.py       # Source registry, immutable snapshots, cache, job progress
+    spec_extraction/
+      __init__.py                 # Extractor registry exports
+      base.py                     # Pluggable extractor interface and evidence validation
+      amd_cpu.py                  # Deterministic AMD CPU page extractor
+      units.py                    # Unit normalization and SKU tokenization
+    spec_comparison.py            # Field mapping, identity checks, and comparison statuses
+    proposal_service.py           # Extraction/proposal persistence, indexes, batch analysis
     hygiene/
       masterlist.py               # Shared workbook parser; legacy standardization
       pipeline.py                 # Legacy opt-in hygiene writer
@@ -175,7 +184,7 @@ Example job response:
 }
 ```
 
-Security and operations limitations: the domain allowlist is configuration, not an approval workflow; maintainers must verify that each enabled site permits this use under its terms. robots.txt is honored but is not a substitute for legal or contractual review. DNS pinning and IP checks reduce SSRF and rebinding risk but are not a replacement for outbound network egress controls. Rate limits are per process and may not coordinate across multiple application workers. Jobs run through the API process's background-task mechanism, not a durable worker queue, so a process stop may interrupt a job. The initial parser stores cleaned page text, not structured product facts, and never proposes corrections.
+Security and operations limitations: the domain allowlist is configuration, not an approval workflow; maintainers must verify that each enabled site permits this use under its terms. robots.txt is honored but is not a substitute for legal or contractual review. DNS pinning and IP checks reduce SSRF and rebinding risk but are not a replacement for outbound network egress controls. Rate limits are per process and may not coordinate across multiple application workers. Jobs run through the API process's background-task mechanism, not a durable worker queue, so a process stop may interrupt a job. The fetch parser stores cleaned page text; structured product facts are extracted separately from stored snapshots by the proposal workflow, which never modifies snapshots or automatically applies corrections.
 
 Example successful response:
 
@@ -192,6 +201,58 @@ Example successful response:
   "source_urls": [],
   "processing_status": "completed",
   "validation_errors": []
+}
+```
+
+### Extract specifications and generate proposals
+
+```text
+POST /masterlist/batches/{batch_id}/analyze
+GET  /masterlist/batches/{batch_id}/proposals?limit=100&offset=0&comparison_status=&review_status=
+```
+
+`POST /masterlist/batches/{batch_id}/analyze` requires a completed batch and uses only snapshots already stored in `masterlist_automation_poc.snapshots`; it does not fetch the network. For each CPU entry with a valid allowlisted `source_url`, it selects the latest successful snapshot for that canonical URL, runs the matching extractor, persists an extraction record, and creates pending proposals. Entries without a snapshot, with an unsupported source/extractor, or with a list type other than `CPU` are skipped and counted in the response summary (`entries_total`, `entries_analyzed`, `entries_skipped`, `skip_reasons`, `snapshots_used`, `extractions_created`, `extractions_reused`, `proposals_created`, `proposals_existing`, `proposal_status_summary`). Non-completed batches return HTTP 409; unknown batches return HTTP 404; non-local database configuration returns HTTP 503.
+
+The current extractor (`amd_cpu`, parser version `amd-cpu-text-v1`) supports AMD CPU product pages only. It deterministically reads labels and values from the stored cleaned page text for product name, processor model/SKU, core count, thread count, base clock, boost clock, L3 cache, TDP, and socket. Missing attributes are never invented. Each verified attribute records its source URL, snapshot ID, exact supporting text, extraction method, parser version, and UTC extraction timestamp. Supporting text must occur in the snapshot and must contain the extracted value; failed validations are discarded and remain unverified. The `SpecificationExtractor` interface and registry in `backend/app/spec_extraction/` are designed so Intel, Dell, AWS, Azure, and GCP extractors can be added later without changing proposal storage or comparison logic. No external LLM or AI service is called.
+
+Comparison runs only when the page product identity matches the uploaded entry's SKU exactly, preserving suffixes such as `9654` versus `9654P`. Missing or ambiguous page/entry identities flow to `IDENTITY_MISMATCH` or `CANNOT_VERIFY` without comparing specifications. Field names are mapped from the existing workbook/parser conventions (`CPUModel`, `No.ofCores`, `Threads`, `Base Clock`, `Max Boost Clock`, `L3 Cache`, `Default TDP`, `Socket`, and other supported aliases). Numeric units are normalized safely (GHz/MHz, KB/MB/GB, mW/W/kW); ambiguous unitless clock values are not guessed. Each comparison is classified as `VERIFIED`, `FORMAT_DIFFERENCE`, `PROPOSED_CHANGE`, `CANNOT_VERIFY`, or `IDENTITY_MISMATCH`; missing attributes or missing original values are never treated as proof of a correction.
+
+Proposals are stored in `masterlist_automation_poc.proposals` and extraction records in `masterlist_automation_poc.extractions`. Each proposal includes `proposal_id`, `batch_id`, `uploaded_entry_id`, `product_key`, `field_path`, `original_value`, `proposed_value`, `comparison_status`, `evidence_reference`, embedded `evidence`, `source_url`, `snapshot_id`, `parser_version`, `review_status` (`pending`), and `created_at`. Unique indexes on proposal identity `(batch_id, snapshot_id, uploaded_entry_id, field_path)` and extraction identity `(batch_id, snapshot_id, parser_version)` make reprocessing the same batch and snapshot idempotent. Original uploaded values, snapshots, and reference workbooks are never modified, and no proposal is automatically approved.
+
+`GET /masterlist/batches/{batch_id}/proposals` returns paginated proposals ordered by row number, with `total`, `limit`, `offset`, and optional exact filters `comparison_status` and `review_status` (`limit` 1–500, default 100; `offset` non-negative). The response shape is intended to remain compatible with a future React review UI. Batches still processing or failed return HTTP 409; unknown batches return HTTP 404.
+
+Example proposal response item:
+
+```json
+{
+  "proposal_id": "<uuid>",
+  "batch_id": "<uuid>",
+  "uploaded_entry_id": "entry-1",
+  "product_key": "AMD EPYC 9654",
+  "field_path": "tdp",
+  "source_field": "Default TDP",
+  "original_value": "360W",
+  "proposed_value": "360 W",
+  "comparison_status": "VERIFIED",
+  "review_status": "pending",
+  "evidence_reference": "<extraction-id>:tdp",
+  "evidence": {
+    "attribute": "tdp",
+    "verified": true,
+    "value": "360W",
+    "normalized_value": 360.0,
+    "display_value": "360 W",
+    "supporting_text": "Default TDP\n360W",
+    "extraction_method": "text_label_next_line_v1",
+    "source_url": "https://www.amd.com/en/products/processors/server/epyc/9004/amd-epyc-9654",
+    "snapshot_id": "<snapshot-id>",
+    "parser_version": "amd-cpu-text-v1",
+    "extraction_timestamp": "2026-12-22T12:00:00Z"
+  },
+  "source_url": "https://www.amd.com/en/products/processors/server/epyc/9004/amd-epyc-9654",
+  "snapshot_id": "<snapshot-id>",
+  "parser_version": "amd-cpu-text-v1",
+  "created_at": "2026-12-22T12:01:00Z"
 }
 ```
 
@@ -267,13 +328,15 @@ These are preserved for existing users and tests, not positioned as the future p
 
 These commands have local MongoDB guards. Do not use the legacy writer as the MasterList automation workflow; it remains only to preserve existing tested functionality.
 
-## Planned architecture
+## Next steps
 
-1. **Reference discovery:** discover and evaluate candidate facts from approved internal data sources; no discovery connectors or external retrieval exist yet.
-2. **SME approval:** review, accept, reject, and provide rationale for proposed reference updates; no approval UI or workflow exists yet.
-3. **Versioned reference knowledge:** store provenance, source evidence, approval state, and revisions in a governed reference store; the current workbook has no version or approval metadata.
+1. **SME approval workflow:** add review status transitions (accept/reject with rationale) and audit history for stored proposals. No approval API or UI exists yet, and proposals remain `pending`.
+2. **React review UI:** build a review interface over the paginated proposal API showing original values, proposed values, comparison status, and exact snapshot evidence.
+3. **Additional official-source extractors:** implement Intel, Dell, AWS, Azure, and GCP extractors behind the existing pluggable interface.
+4. **Versioned reference knowledge:** store provenance, source evidence, approval state, and revisions in a governed reference store; the current workbook has no version or approval metadata.
+5. **Discovery and operations hardening:** add approved discovery connectors and durable job processing/reconciliation.
 
-The next development task should define the reference-knowledge record and provenance/approval model before adding any automatic discovery source. That will establish what counts as an approved fact and preserve its evidence and history.
+Do not treat Task 4 proposals as approved facts; the next task should define the review and provenance model before any automatic correction.
 
 ## Tests
 
@@ -283,14 +346,17 @@ Run the full suite from the repository root:
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, synthetic generation, and retained legacy behavior. No live website requests are made by tests.
+The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, synthetic generation, and retained legacy behavior. No live website requests are made by tests.
 
 ## Known limitations
 
 - The workbook is not versioned and does not record approval status; its values are used as the configured reference, but the API cannot verify that they are approved or current.
 - Metadata checks only run for supported contexts when source and workbook metadata are present. Missing or conflicting source metadata is not inferred.
 - Candidate scoring is lexical and deterministic; domain-specific evidence beyond the listed metadata and identifiers is not considered.
-- The upload endpoint handles one recognized list type per file. JSON field values retain their JSON types and nested structures; XLSX cells are retained as text by the current workbook reader. Entry row numbers are 1-based data-row ordinals (the XLSX header is not counted). The upload stores the source URL exactly in each entry; only the batch summary and fetcher canonical URL remove query strings and fragments. Evidence fetching is limited to initial configured hosts and is not structured specification extraction or verification.
+- The upload endpoint handles one recognized list type per file. JSON field values retain their JSON types and nested structures; XLSX cells are retained as text by the current workbook reader. Entry row numbers are 1-based data-row ordinals (the XLSX header is not counted). The upload stores the source URL exactly in each entry; only the batch summary and fetcher canonical URL remove query strings and fragments. Evidence fetching is limited to initial configured hosts; specification extraction is a separate deterministic step limited to AMD CPU pages.
+- Specification extraction currently supports AMD CPU product pages only and relies on deterministic labels and patterns in stored cleaned page text. Pages that render specifications only through JavaScript, use unmodeled layouts, or omit labels can remain unverified.
+- Proposals are suggestions backed by snapshot evidence; they do not prove the official page is current or authoritative. No SME review/approval API, frontend, versioned reference store, or automatic correction is implemented.
+- Extraction idempotency includes the parser version, while proposal idempotency is keyed to batch, snapshot, entry, and field. A new snapshot can produce a new set of proposals; a new parser version for the same snapshot creates a new extraction record but reuses existing proposals.
 - Fetch jobs are process-background tasks rather than durable queue workers. A process restart can leave a job in `processing`; no job recovery/reconciliation endpoint is implemented yet.
 - Site terms and robots policies can change; administrators must maintain the domain allowlist and review terms. The fetcher does not establish that page content is official beyond the configured hostname and has no human approval/provenance workflow yet.
 - Reference discovery, SME approval, version history, and a production-grade UI are planned, not implemented.

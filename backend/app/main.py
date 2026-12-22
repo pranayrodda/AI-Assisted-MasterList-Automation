@@ -48,6 +48,7 @@ from .masterlist_upload_store import (
     ensure_upload_indexes,
     persist_uploaded_rows,
 )
+from .proposal_service import analyze_batch_proposals, list_batch_proposals
 from .source_fetch_service import (
     FETCH_JOB_COLLECTION,
     collect_batch_sources,
@@ -632,4 +633,80 @@ def get_masterlist_fetch_job(job_id: str) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Source-fetch job is unavailable.",
+        ) from exc
+
+
+@app.post("/masterlist/batches/{batch_id}/analyze", tags=["masterlist"])
+def analyze_masterlist_batch(batch_id: str) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        batch = database[UPLOAD_BATCH_COLLECTION].find_one({"batch_id": batch_id})
+        if not batch:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="MasterList batch was not found.",
+            )
+        if batch.get("processing_status") != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Proposals can only be generated for completed batches.",
+            )
+        return analyze_batch_proposals(database, batch_id, get_settings())
+    except HTTPException:
+        raise
+    except (PyMongoError, InvalidDocument, ValueError) as exc:
+        logger.error("MasterList analysis failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList analysis could not be completed.",
+        ) from exc
+
+
+@app.get("/masterlist/batches/{batch_id}/proposals", tags=["masterlist"])
+def list_masterlist_batch_proposals(
+    batch_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    comparison_status: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=50,
+    ),
+    review_status: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=50,
+    ),
+) -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        batch = database[UPLOAD_BATCH_COLLECTION].find_one({"batch_id": batch_id})
+        if not batch:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="MasterList batch was not found.",
+            )
+        if batch.get("processing_status") in {"processing", "failed"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Proposals are unavailable until batch persistence completes.",
+            )
+        return list_batch_proposals(
+            database,
+            batch_id,
+            limit=limit,
+            offset=offset,
+            comparison_status=comparison_status,
+            review_status=review_status,
+        )
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not list MasterList proposals (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList proposals are unavailable.",
         ) from exc
