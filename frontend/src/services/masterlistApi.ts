@@ -1,0 +1,176 @@
+import {
+  API_BASE_URL,
+  filenameFromDisposition,
+  queryString,
+  request,
+  toApiError,
+} from './api';
+import type {
+  AnalysisResponse,
+  BatchDecisionListResponse,
+  BatchDetail,
+  BatchListResponse,
+  DecisionRequestBody,
+  EntryListResponse,
+  ExportRequestBody,
+  ExportResult,
+  FetchJob,
+  GroupDecisionRequestBody,
+  ProposalDecisionResponse,
+  ProposalHistoryResponse,
+  ProposalListResponse,
+  ReviewGroupDecisionResponse,
+  ReviewGroupListResponse,
+  StartFetchResponse,
+  UploadResponse,
+} from '../types/masterlist';
+
+export interface ProposalListParams {
+  limit?: number;
+  offset?: number;
+  comparison_status?: string;
+  review_status?: string;
+}
+
+export interface ReviewGroupParams {
+  batch_id?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface DecisionListParams {
+  action?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export const masterlistApi = {
+  uploadMasterlist(file: File, listType?: string, idempotencyKey?: string) {
+    const form = new FormData();
+    form.append('file', file);
+    if (listType) form.append('list_type', listType);
+    const headers: Record<string, string> = {};
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    return request<UploadResponse>('/masterlist/upload', {
+      method: 'POST',
+      body: form,
+      headers,
+    });
+  },
+
+  listBatches(limit = 20, offset = 0) {
+    return request<BatchListResponse>(
+      `/masterlist/batches${queryString({ limit, offset })}`,
+    );
+  },
+
+  getBatch(batchId: string) {
+    return request<BatchDetail>(`/masterlist/batches/${encodeURIComponent(batchId)}`);
+  },
+
+  listEntries(
+    batchId: string,
+    params: { limit?: number; offset?: number; verification_status?: string } = {},
+  ) {
+    return request<EntryListResponse>(
+      `/masterlist/batches/${encodeURIComponent(batchId)}/entries${queryString({
+        limit: params.limit,
+        offset: params.offset,
+        verification_status: params.verification_status,
+      })}`,
+    );
+  },
+
+  startSourceFetch(batchId: string, refresh = false) {
+    return request<StartFetchResponse>(
+      `/masterlist/batches/${encodeURIComponent(batchId)}/fetch-sources${queryString({
+        refresh: refresh || undefined,
+      })}`,
+      { method: 'POST' },
+    );
+  },
+
+  getFetchJob(jobId: string) {
+    return request<FetchJob>(`/masterlist/fetch-jobs/${encodeURIComponent(jobId)}`);
+  },
+
+  analyzeBatch(batchId: string) {
+    return request<AnalysisResponse>(
+      `/masterlist/batches/${encodeURIComponent(batchId)}/analyze`,
+      { method: 'POST' },
+    );
+  },
+
+  listProposals(batchId: string, params: ProposalListParams = {}) {
+    return request<ProposalListResponse>(
+      `/masterlist/batches/${encodeURIComponent(batchId)}/proposals${queryString({
+        limit: params.limit,
+        offset: params.offset,
+        comparison_status: params.comparison_status,
+        review_status: params.review_status,
+      })}`,
+    );
+  },
+
+  decideProposal(proposalId: string, body: DecisionRequestBody) {
+    return request<ProposalDecisionResponse>(
+      `/masterlist/proposals/${encodeURIComponent(proposalId)}/decision`,
+      { method: 'POST', json: body },
+    );
+  },
+
+  listReviewGroups(params: ReviewGroupParams = {}) {
+    return request<ReviewGroupListResponse>(
+      `/masterlist/review-groups${queryString({
+        batch_id: params.batch_id,
+        status: params.status,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+    );
+  },
+
+  decideReviewGroup(groupId: string, body: GroupDecisionRequestBody) {
+    return request<ReviewGroupDecisionResponse>(
+      `/masterlist/review-groups/${encodeURIComponent(groupId)}/decision`,
+      { method: 'POST', json: body },
+    );
+  },
+
+  getProposalHistory(proposalId: string) {
+    return request<ProposalHistoryResponse>(
+      `/masterlist/proposals/${encodeURIComponent(proposalId)}/history`,
+    );
+  },
+
+  listBatchDecisions(batchId: string, params: DecisionListParams = {}) {
+    return request<BatchDecisionListResponse>(
+      `/masterlist/batches/${encodeURIComponent(batchId)}/decisions${queryString({
+        action: params.action,
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
+    );
+  },
+
+  createExport(batchId: string, body: ExportRequestBody) {
+    return request<ExportResult>(
+      `/masterlist/batches/${encodeURIComponent(batchId)}/export`,
+      { method: 'POST', json: body },
+    );
+  },
+
+  async downloadExport(exportId: string): Promise<{ blob: Blob; filename: string }> {
+    const response = await fetch(
+      `${API_BASE_URL}/masterlist/exports/${encodeURIComponent(exportId)}/download`,
+    );
+    if (!response.ok) throw await toApiError(response);
+    const blob = await response.blob();
+    const filename = filenameFromDisposition(
+      response.headers.get('content-disposition'),
+      `masterlist_${exportId}`,
+    );
+    return { blob, filename };
+  },
+};

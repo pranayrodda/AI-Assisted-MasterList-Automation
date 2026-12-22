@@ -150,10 +150,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-FRONTEND_DIRECTORY = Path(__file__).resolve().parents[2] / "frontend"
+FRONTEND_LEGACY_DIRECTORY = Path(__file__).resolve().parents[2] / "frontend" / "legacy"
 app.mount(
     "/ui",
-    StaticFiles(directory=FRONTEND_DIRECTORY, html=True),
+    StaticFiles(directory=FRONTEND_LEGACY_DIRECTORY, html=True),
     name="cpu-run-desk",
 )
 

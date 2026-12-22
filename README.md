@@ -1,6 +1,6 @@
 # AMD AI-Assisted MasterList Automation
 
-The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records.
+The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download.
 
 ## Status at a glance
 
@@ -11,12 +11,12 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 | MasterList XLSX/JSON upload, entry persistence, and batch APIs | **Implemented** |
 | Approved official product-page fetching and evidence snapshots | **Implemented; initial allowlist** |
 | AMD CPU specification extraction and evidence-backed proposals | **Implemented; deterministic, no LLM** |
-| SME review, grouped approval, and versioned audit history | **Implemented; backend API, no frontend** |
-| Approved-only MasterList export (XLSX/JSON), audit report, export history, downloads | **Implemented; backend API, local artifact storage** |
+| SME review, grouped approval, and versioned audit history | **Implemented; backend API and React UI** |
+| Approved-only MasterList export (XLSX/JSON), audit report, export history, downloads | **Implemented; backend API, React UI, local artifact storage** |
 | Local synthetic EPWD 3.0 generation and schema checks | **Implemented; retained development utility** |
 | Multi-vendor specification extractors | **Planned** |
 | Versioned reference knowledge base | **Planned** |
-| Frontend for MasterList automation | **Not in scope** |
+| React frontend for MasterList automation | **Implemented; local Vite app, POC reviewer identity** |
 | LLM or external AI API | **Not implemented** |
 
 ## Current architecture
@@ -68,7 +68,17 @@ backend/
   profile_synthetic_data.py       # Legacy read-only synthetic profiler
   run_hygiene.py                  # Legacy opt-in output writer
 frontend/
-  index.html                      # Existing standalone CPU Run Desk prototype
+  index.html                      # Vite entry for the MasterList React frontend
+  package.json                    # React, TypeScript, Vite, Tailwind, Vitest scripts
+  vite.config.ts                  # Dev server and /masterlist, /health API proxy
+  legacy/index.html               # Retained standalone CPU Run Desk prototype (/ui/ mount)
+  src/
+    App.tsx, main.tsx             # Router and app entry
+    pages/                        # Dashboard, Upload, Batches, BatchDetails, Verification, Proposals, Review, Audit, Export
+    components/                   # Layout, common, proposal, review, and audit UI components
+    services/                     # Central fetch wrapper and typed MasterList API client
+    hooks/                        # In-memory POC reviewer identity context
+    types/, utils/, test/         # API types, formatting/safety helpers, test utilities
 sample_data/
   .gitkeep                       # Client-provided schemas/workbooks are not tracked
 reports/                          # Existing generated synthetic-profile reports
@@ -108,6 +118,8 @@ AMD-provided schemas, the data dictionary, and MasterList workbooks under `sampl
 | `SOURCE_FETCH_CACHE_TTL_SECONDS` | Reuse window for successful snapshots | `86400` |
 | `SOURCE_FETCH_USER_AGENT` | HTTP User-Agent used by the fetcher | `AMD-MasterList-EvidenceBot/1.0` |
 | `MASTERLIST_EXPORT_DIR` | Local directory for generated export artifacts; keep outside Git | `~/.amd_masterlist_automation/exports` |
+| `VITE_API_PROXY_TARGET` | Vite dev-server proxy target for `/masterlist` and `/health` | `http://127.0.0.1:8000` |
+| `VITE_API_BASE_URL` | Optional frontend API origin when not using the dev proxy (same-origin/reverse-proxy only; FastAPI has no CORS middleware) | empty (relative URLs) |
 
 The MasterList workbook is a local input and is excluded from Git. If it is absent or does not contain values for a requested field, the gap API marks matching `PENDING` and the suggestion API returns `REFERENCE_DATA_UNAVAILABLE`.
 
@@ -119,7 +131,50 @@ From the repository root:
 uvicorn backend.app.main:app --reload --env-file backend\.env
 ```
 
-OpenAPI documentation is available at `http://127.0.0.1:8000/docs`. The existing `/ui/` route serves a standalone browser prototype; it is not connected to these MasterList endpoints.
+OpenAPI documentation is available at `http://127.0.0.1:8000/docs`. The existing `/ui/` route serves the retained standalone prototype (`frontend/legacy/index.html`); it is not connected to these MasterList endpoints. The primary React frontend lives under `frontend/` and is described next.
+
+## Run the frontend
+
+Requirements: Node.js 18+ with npm (use WSL or a shell where `node` and `npm` are on `PATH`), the FastAPI backend running locally, and a local MongoDB server configured through `backend\.env` as described above. Do not point the backend at production.
+
+1. Start MongoDB locally and create `backend\.env` from `backend\.env.example` if you have not already.
+2. Start the backend from the repository root:
+
+   ```powershell
+   uvicorn backend.app.main:app --reload --env-file backend\.env
+   ```
+
+3. Install dependencies and start the Vite dev server from `frontend/`:
+
+   ```powershell
+   cd frontend
+   npm install
+   npm run dev
+   ```
+
+4. Open `http://localhost:5173` in a browser.
+
+In local development the Vite server proxies `/masterlist` and `/health` to `http://127.0.0.1:8000` (override with `VITE_API_PROXY_TARGET`). Leave `VITE_API_BASE_URL` unset for the dev proxy. The FastAPI app has no CORS middleware, so setting `VITE_API_BASE_URL` only works when the frontend and API are served from the same origin or behind a reverse proxy. No credentials, AI keys, production URLs, or direct MongoDB access are used by the frontend.
+
+Other useful commands, from `frontend/`:
+
+```powershell
+npm run typecheck    # TypeScript type check
+npm test             # Vitest + Testing Library tests with mocked API responses
+npm run build        # Type check + production build into frontend/dist
+npm run preview      # Preview the built app locally
+```
+
+### Local end-to-end workflow
+
+1. Open the Dashboard (`/`) for metrics derived from real backend responses; unavailable metrics display "Not available" rather than fabricated numbers.
+2. Upload an `.xlsx` or `.json` MasterList (maximum 20 MB) on `/upload`, choosing a list type when needed. The file is validated in the browser, sent to `POST /masterlist/upload`, and the batch details page shows status, batch ID, list type, record count, and validation errors.
+3. Browse upload history on `/batches` and open a batch on `/batches/:batchId` to inspect metadata, verification summary, paginated original entries, and source URLs.
+4. Start source fetching on `/batches/:batchId/verify`. The page polls `GET /masterlist/fetch-jobs/{job_id}` until the job completes or fails, stops polling on terminal states/unmount, and enables specification analysis only after fetching completes. Trigger `POST /masterlist/batches/{batch_id}/analyze` to create proposals.
+5. Inspect proposals on `/batches/:batchId/proposals`, filtered by comparison or review status. Evidence snippets, exact supporting text, snapshot references, and official source links can be expanded; proposals are clearly marked as suggestions until an SME approves them.
+6. Review proposals on `/batches/:batchId/review`. Enter a Reviewer ID (clearly labeled POC-only and unauthenticated), confirm approvals through a dialog, provide a reason for rejection/request changes, and review backend-generated groups with affected counts and evidence before confirming. The UI sends `expected_proposal_version` and a unique `request_id` per action and reloads state on HTTP 409 conflicts.
+7. View read-only audit history on `/batches/:batchId/audit` for batch decisions or a proposal's chronological history. No edit or delete controls are provided.
+8. Create an export on `/batches/:batchId/export` (XLSX or JSON, optional audit report), inspect the export summary, conflicts, and applied approved corrections, and download the generated file. Only SME-approved corrections are applied to a generated copy; export never updates uploaded entries, snapshots, decisions, or any production MongoDB dataset.
 
 ## Implemented API
 
@@ -484,9 +539,9 @@ Indexes added: unique `decisions.decision_id`; unique `(request_id, proposal_id)
 
 This local POC has no authentication or authorization layer. `reviewer_id` is supplied by the request body and is recorded as claimed reviewer identity; it is not verified. Do not deploy this workflow as production-grade access control without adding authenticated identity, role checks, and authorization audit logging. Local-only MongoDB guards still apply; non-local database configuration returns HTTP 503 before any client connection is used.
 
-#### Future frontend integration
+#### Frontend integration
 
-All review endpoints return JSON-friendly pagination and stable IDs intended for a future React review UI. Proposal responses include review state and embedded decision; group responses include `original_value`, `proposed_value`, `evidence_summary`, `affected_proposal_count`, and `review_status`; history responses expose chronological decisions with evidence references. The future UI should render exact `supporting_text` and snapshot metadata, use `expected_proposal_version` from the loaded proposal, generate a UUID `request_id` per user action, surface HTTP 409 conflicts for reload, and never offer an auto-approve action. No frontend review or export UI code is implemented.
+All review endpoints return JSON-friendly pagination and stable IDs consumed by the React frontend under `frontend/`. Proposal responses include review state and embedded decision; group responses include `original_value`, `proposed_value`, `evidence_summary`, `affected_proposal_count`, and `review_status`; history responses expose chronological decisions with evidence references. The frontend renders exact `supporting_text` and snapshot metadata, uses `expected_proposal_version` from the loaded proposal, generates a UUID `request_id` per user action, surfaces HTTP 409 conflicts for reload, and has no auto-approve action.
 
 ### Export approved corrections
 
@@ -600,7 +655,7 @@ Every distinct approved decision set produces a new `export_id`; previous export
 
 #### Download and security safeguards
 
-`GET /masterlist/exports/{export_id}/download` returns the generated XLSX or JSON with the matching Content-Type and a safe `Content-Disposition` filename. Unknown exports return HTTP 404; non-ready exports, missing files, invalid stored filenames, path traversal attempts, and content-hash mismatches return HTTP 409. Only basename filenames inside the configured `MASTERLIST_EXPORT_DIR` are served; arbitrary local files cannot be read. Export files default to `~/.amd_masterlist_automation/exports` (outside the Git repository). The only new MongoDB writes are export metadata in `masterlist_automation_poc.exports`; existing local-MongoDB loopback guards remain enforced, no external AI calls are made, and no frontend code is added.
+`GET /masterlist/exports/{export_id}/download` returns the generated XLSX or JSON with the matching Content-Type and a safe `Content-Disposition` filename. Unknown exports return HTTP 404; non-ready exports, missing files, invalid stored filenames, path traversal attempts, and content-hash mismatches return HTTP 409. Only basename filenames inside the configured `MASTERLIST_EXPORT_DIR` are served; arbitrary local files cannot be read. Export files default to `~/.amd_masterlist_automation/exports` (outside the Git repository). The only new MongoDB writes are export metadata in `masterlist_automation_poc.exports`; existing local-MongoDB loopback guards remain enforced, no external AI calls are made, and exports are created only on explicit SME-approved export requests from the React frontend.
 
 ### Read upload batches and entries
 
@@ -676,7 +731,7 @@ These commands have local MongoDB guards. Do not use the legacy writer as the Ma
 
 ## Next steps
 
-1. **React review and export UI:** build a review interface over the proposal, review-group, audit-history, and export APIs showing original values, proposed values, comparison status, group evidence, exact snapshot evidence, conflict summaries, and export downloads.
+1. **Authenticated review, audit, and export UI:** replace the POC request-supplied reviewer ID with authenticated identity, role checks, and authorization audit logging, and add production deployment/configuration for the React frontend.
 2. **Reviewed-proposal revision endpoint:** expose the backend `needs_changes` → `pending` transition with a new proposal version after a revised proposal is submitted.
 3. **Export enhancements (planned):** capture original workbook sheet metadata and layout during upload for exact multi-sheet reconstruction, add authenticated export authorization, and add durable asynchronous export/reconciliation for large batches.
 4. **Additional official-source extractors:** implement Intel, Dell, AWS, Azure, and GCP extractors behind the existing pluggable interface.
@@ -695,6 +750,18 @@ Run the full suite from the repository root:
 
 The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure and decision-insert rollback, original-value preservation, approved-only XLSX/JSON export, pending/rejected/needs-changes filtering, multiple approved fields per entry, conflict detection (conflicting values, duplicate approvals, missing entries, original-value mismatch, missing/invalid decisions, version mismatch, unsupported/ambiguous paths, overlapping updates, incomplete sheet metadata), nested JSON updates, multi-sheet export from metadata, audit completeness, export history and decision-set identity, idempotent retries, download API errors and path-traversal protection, integrity hash checks, unsupported formats, database write isolation, Excel formula injection prevention, export content hashing, synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by automated tests. The Task 5 grouped-approval fallback was additionally checked against a disposable local standalone MongoDB database (successful group approval, simulated second-decision insert failure rollback, and retry); that disposable database was removed after the check and existing local databases were left untouched.
 
+Frontend tests are run from `frontend/`:
+
+```powershell
+cd frontend
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+The Vitest + Testing Library suite uses mocked API responses and makes no live backend, MongoDB, or website requests. It covers upload file validation (type, emptiness, 20 MB limit), successful upload with idempotency key and navigation, rejected and failed uploads, batch listing and pagination, batch details, entries pagination, fetch-job polling and cleanup, analysis triggering after a completed fetch job, proposal comparison statuses and evidence expansion, individual approval confirmation, rejection with required reason, 409 version conflicts, group review evidence/counts/confirmation/conflicts, audit history and filters, XLSX and JSON exports, conflict and download failures, API error handling, empty states, and export download filename parsing. The build must pass `tsc --noEmit` and Vite production bundling.
+
 ## Known limitations
 
 - The workbook is not versioned and does not record approval status; its values are used as the configured reference, but the API cannot verify that they are approved or current.
@@ -702,11 +769,15 @@ The suite covers API validation, read-only gap/suggestion behavior, candidate ra
 - Candidate scoring is lexical and deterministic; domain-specific evidence beyond the listed metadata and identifiers is not considered.
 - The upload endpoint handles one recognized list type per file. JSON field values retain their JSON types and nested structures; XLSX cells are retained as text by the current workbook reader. Entry row numbers are 1-based data-row ordinals (the XLSX header is not counted). The upload stores the source URL exactly in each entry; only the batch summary and fetcher canonical URL remove query strings and fragments. Evidence fetching is limited to initial configured hosts; specification extraction is a separate deterministic step limited to AMD CPU pages.
 - Specification extraction currently supports AMD CPU product pages only and relies on deterministic labels and patterns in stored cleaned page text. Pages that render specifications only through JavaScript, use unmodeled layouts, or omit labels can remain unverified.
-- Proposals are suggestions backed by snapshot evidence; they do not prove the official page is current or authoritative. Review decisions are recorded with a request-supplied, unauthenticated `reviewer_id`; frontend review/export UI, revised-proposal HTTP endpoint, versioned reference store, and production authorization are not implemented.
+- Proposals are suggestions backed by snapshot evidence; they do not prove the official page is current or authoritative. Review decisions are recorded with a request-supplied, unauthenticated `reviewer_id`; the React review/export UI is a local POC, and authenticated identity, revised-proposal HTTP endpoint, versioned reference store, and production authorization are not implemented.
 - Extraction idempotency includes the parser version, while proposal idempotency is keyed to batch, snapshot, entry, and field. A new snapshot can produce a new set of proposals; a new parser version for the same snapshot creates a new extraction record but reuses existing proposals.
 - Fetch jobs are process-background tasks rather than durable queue workers. A process restart can leave a job in `processing`; no job recovery/reconciliation endpoint is implemented yet.
 - Site terms and robots policies can change; administrators must maintain the domain allowlist and review terms. The fetcher does not establish that page content is official beyond the configured hostname, and source-domain approval is still configuration rather than an SME workflow.
 - Group decisions use MongoDB transactions when supported; otherwise a fallback validates all members, rolls back applied proposal/group changes and removes inserted decision records on failure. Rare storage failures during rollback itself can still require manual reconciliation, reported as HTTP 503 rather than success.
 - Export reconstructs data workbooks from stored parsed entries only. Original workbook bytes, styles, formulas, macros, merged cells, column widths, and data validation are not stored or recovered; formatting preservation is not guaranteed. The upload parser currently does not persist per-sheet metadata, so a normal upload exports as a single data sheet (named from batch `sheet_name`, sanitized `list_type`, or `MasterList`); multi-sheet reconstruction is available only when complete and unambiguous `sheets`/`sheet_metadata` exists on the batch document, otherwise export blocks with HTTP 409 rather than guessing. Sheet names and layout are not invented.
 - Export is synchronous and writes artifacts to a single local export directory; it is not a durable object store or distributed worker. Export metadata is recorded only in `masterlist_automation_poc.exports`; generated files are linked to metadata by `stored_filename` and verified by SHA-256 on download. Export has no separate authentication/authorization layer beyond the local-only MongoDB guard and request validation; do not expose download files or export APIs as production-grade access control without adding authenticated identity and authorization.
-- Reference discovery, source approval workflow, revised-proposal HTTP endpoint, workbook-layout-preserving export, export frontend UI, and a production-grade UI are planned, not implemented.
+- Reference discovery, source approval workflow, revised-proposal HTTP endpoint, workbook-layout-preserving export, and production-grade authentication/authorization and frontend deployment are planned, not implemented.
+- The React frontend is a local Vite development app; it does not add production hosting, authentication, or CORS configuration, and relies on the Vite dev proxy in local development.
+- Reviewer identity is kept only in browser memory for the session and sent as an unauthenticated request-supplied `reviewer_id`; reloading clears it. Uploaded MasterList contents are never persisted to `localStorage` or `sessionStorage`, and no credentials or AI keys are bundled in the frontend.
+- Frontend downloads use a short-lived browser blob URL for the generated export file; authoritative artifacts and hashes remain on the backend. The UI does not implement proposal revision reopening (the `needs_changes` → `pending` HTTP endpoint is still absent) or any production MongoDB update.
+- Dashboard metrics are derived only from completed real API responses. If the batch list exceeds 500 entries or a needed request fails, unavailable metrics show "Not available" instead of being fabricated; the dashboard does not display partial guessed totals.

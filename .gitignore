@@ -42,6 +42,12 @@ reports/
 sample_data/*
 !sample_data/.gitkeep
 
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/.vite/
+
 # Temporary/editor files
 *.tmp
 *.temp

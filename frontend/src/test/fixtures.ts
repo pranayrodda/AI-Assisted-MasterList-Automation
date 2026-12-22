@@ -1,0 +1,279 @@
+import type {
+  BatchDecisionListResponse,
+  BatchDetail,
+  BatchListResponse,
+  BatchSummary,
+  Decision,
+  EntryListResponse,
+  ExportResult,
+  Proposal,
+  ProposalHistoryResponse,
+  ProposalListResponse,
+  ReviewGroup,
+  ReviewGroupListResponse,
+  UploadedEntry,
+  UploadResponse,
+} from '../types/masterlist';
+
+const TS = '2026-01-15T10:00:00.000Z';
+
+export function makeBatch(overrides: Partial<BatchDetail> = {}): BatchDetail {
+  return {
+    batch_id: 'batch-1',
+    filename: 'masterlist.xlsx',
+    list_type: 'CPU',
+    row_count: 2,
+    processing_status: 'completed',
+    upload_timestamp: TS,
+    failure_reason: null,
+    total_entries: 2,
+    verification_status_summary: { pending: 1, verified: 1 },
+    ...overrides,
+  };
+}
+
+export function makeBatchSummary(overrides: Partial<BatchSummary> = {}): BatchSummary {
+  return {
+    batch_id: 'batch-1',
+    filename: 'masterlist.xlsx',
+    list_type: 'CPU',
+    row_count: 2,
+    processing_status: 'completed',
+    upload_timestamp: TS,
+    failure_reason: null,
+    ...overrides,
+  };
+}
+
+export function makeBatchList(overrides: Partial<BatchListResponse> = {}): BatchListResponse {
+  return {
+    total: 1,
+    limit: 10,
+    offset: 0,
+    batches: [makeBatchSummary()],
+    ...overrides,
+  };
+}
+
+export function makeEntry(overrides: Partial<UploadedEntry> = {}): UploadedEntry {
+  return {
+    batch_id: 'batch-1',
+    list_type: 'CPU',
+    row_number: 1,
+    product_key: 'AMD EPYC 9654',
+    original_fields: {
+      product: 'AMD EPYC 9654',
+      tdp: '360W',
+      cores: '96',
+      socket: 'SP5',
+      source_url: 'https://www.amd.com/en/products/cpu/amd-epyc-9654',
+    },
+    source_url: 'https://www.amd.com/en/products/cpu/amd-epyc-9654',
+    verification_status: 'pending',
+    uploaded_at: TS,
+    ...overrides,
+  };
+}
+
+export function makeEntryList(overrides: Partial<EntryListResponse> = {}): EntryListResponse {
+  return {
+    batch_id: 'batch-1',
+    total: 1,
+    limit: 20,
+    offset: 0,
+    verification_status: null,
+    entries: [makeEntry()],
+    ...overrides,
+  };
+}
+
+export function makeProposal(overrides: Partial<Proposal> = {}): Proposal {
+  return {
+    proposal_id: 'proposal-1',
+    batch_id: 'batch-1',
+    uploaded_entry_id: 'entry-1',
+    row_number: 1,
+    product_key: 'AMD EPYC 9654',
+    list_type: 'CPU',
+    field_path: 'tdp',
+    source_field: 'Default TDP',
+    original_value: '360W',
+    proposed_value: '360 W',
+    comparison_status: 'PROPOSED_CHANGE',
+    verification_reason: 'value_mismatch',
+    evidence_reference: 'evidence-ref-1',
+    evidence: {
+      attribute: 'tdp',
+      verified: true,
+      value: '360 W',
+      supporting_text: 'Default TDP: 360W',
+      extraction_method: 'regex_table',
+      source_url: 'https://www.amd.com/en/products/cpu/amd-epyc-9654',
+      snapshot_id: 'snapshot-1',
+      parser_version: 'parser-1.0',
+      extraction_timestamp: TS,
+      verification_reason: 'value_mismatch',
+    },
+    source_url: 'https://www.amd.com/en/products/cpu/amd-epyc-9654',
+    snapshot_id: 'snapshot-1',
+    parser_version: 'parser-1.0',
+    extractor: 'table_extractor',
+    review_status: 'pending',
+    proposal_version: 2,
+    reviewed_at: null,
+    reviewed_by: null,
+    latest_decision_id: null,
+    created_at: TS,
+    updated_at: TS,
+    ...overrides,
+  };
+}
+
+export function makeProposalList(
+  overrides: Partial<ProposalListResponse> = {},
+): ProposalListResponse {
+  return {
+    batch_id: 'batch-1',
+    total: 1,
+    limit: 50,
+    offset: 0,
+    comparison_status: null,
+    review_status: null,
+    proposals: [makeProposal()],
+    ...overrides,
+  };
+}
+
+export function makeDecision(overrides: Partial<Decision> = {}): Decision {
+  return {
+    decision_id: 'decision-1',
+    proposal_id: 'proposal-1',
+    proposal_version: 2,
+    batch_id: 'batch-1',
+    action: 'APPROVE',
+    reviewer_id: 'sme_001',
+    reason: 'Confirmed against official specification page.',
+    decided_at: TS,
+    previous_status: 'pending',
+    new_status: 'approved',
+    evidence_reference: 'evidence-ref-1',
+    snapshot_id: 'snapshot-1',
+    request_id: 'request-1',
+    decision_version: 1,
+    scope: 'individual',
+    ...overrides,
+  };
+}
+
+export function makeBatchDecisions(
+  overrides: Partial<BatchDecisionListResponse> = {},
+): BatchDecisionListResponse {
+  return {
+    batch_id: 'batch-1',
+    action: null,
+    total: 1,
+    limit: 10,
+    offset: 0,
+    decisions: [makeDecision()],
+    ...overrides,
+  };
+}
+
+export function makeProposalHistory(
+  overrides: Partial<ProposalHistoryResponse> = {},
+): ProposalHistoryResponse {
+  return {
+    proposal_id: 'proposal-1',
+    proposal_version: 2,
+    review_status: 'approved',
+    total: 1,
+    decisions: [makeDecision()],
+    ...overrides,
+  };
+}
+
+export function makeReviewGroup(overrides: Partial<ReviewGroup> = {}): ReviewGroup {
+  return {
+    group_id: 'group-1',
+    batch_id: 'batch-1',
+    list_type: 'CPU',
+    field_path: 'tdp',
+    original_value: '360W',
+    proposed_value: '360 W',
+    comparison_status: 'PROPOSED_CHANGE',
+    product_key: 'AMD EPYC 9654',
+    sku_tokens: ['9654'],
+    evidence_summary: {
+      attribute: 'tdp',
+      verified: true,
+      source_url: 'https://www.amd.com/en/products/cpu/amd-epyc-9654',
+      snapshot_id: 'snapshot-1',
+      parser_version: 'parser-1.0',
+      evidence_reference: 'evidence-ref-1',
+      verification_reason: 'value_mismatch',
+      supporting_text: 'Default TDP: 360W',
+      extraction_method: 'regex_table',
+      extraction_timestamp: TS,
+    },
+    proposal_ids: ['proposal-1', 'proposal-2'],
+    proposal_versions: { 'proposal-1': 2, 'proposal-2': 2 },
+    affected_record_count: 1,
+    affected_proposal_count: 2,
+    group_status: 'pending',
+    review_status: 'pending',
+    latest_group_decision_id: null,
+    reviewed_at: null,
+    reviewed_by: null,
+    created_at: TS,
+    updated_at: TS,
+    ...overrides,
+  };
+}
+
+export function makeReviewGroupList(
+  overrides: Partial<ReviewGroupListResponse> = {},
+): ReviewGroupListResponse {
+  return {
+    batch_id: 'batch-1',
+    status: null,
+    total: 1,
+    limit: 10,
+    offset: 0,
+    groups: [makeReviewGroup()],
+    ...overrides,
+  };
+}
+
+export function makeExportResult(overrides: Partial<ExportResult> = {}): ExportResult {
+  return {
+    export_id: 'export-1',
+    batch_id: 'batch-1',
+    format: 'xlsx',
+    include_audit: true,
+    status: 'ready',
+    record_count: 2,
+    correction_count: 1,
+    content_hash: 'content-hash-abc',
+    decision_set_hash: 'decision-hash-xyz',
+    approved_decision_ids: ['decision-1'],
+    audit_reference: 'audit-ref-1',
+    download_url: '/masterlist/exports/export-1/download',
+    created_at: TS,
+    idempotent: false,
+    ...overrides,
+  };
+}
+
+export function makeUploadResponse(overrides: Partial<UploadResponse> = {}): UploadResponse {
+  return {
+    batch_id: 'batch-1',
+    filename: 'masterlist.xlsx',
+    list_type: 'CPU',
+    row_count: 2,
+    processing_status: 'completed',
+    upload_timestamp: TS,
+    failure_reason: null,
+    validation_errors: [],
+    ...overrides,
+  };
+}
