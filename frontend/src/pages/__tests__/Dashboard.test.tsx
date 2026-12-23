@@ -199,7 +199,8 @@ describe('Dashboard', () => {
 
     expect(statValue('Discovery Jobs')).toBe('Not available');
     expect(statValue('Existing Matches')).toBe('3');
-    expect(statCardText('Existing Matches')).toContain('From session discovery disc-1');
+    expect(statCardText('Existing Matches')).toContain('Exact and normalized reference matches');
+    expect(screen.getByText(/most recent discovery run in this session/)).toBeInTheDocument();
     expect(statValue('Possible Aliases')).toBe('1');
     expect(statValue('Possible New Entries')).toBe('0');
     expect(statValue('Unresolved Values')).toBe('1');

@@ -51,10 +51,31 @@ export function discoveryNeedsFieldName(payload: unknown): boolean {
   return !(typeof existing === 'string' && existing.trim() !== '');
 }
 
+async function readFileText(file: File): Promise<string | null> {
+  // Blob.text() is missing in some environments (older browsers and test DOMs),
+  // so fall back to FileReader before giving up on reading the payload.
+  if (typeof file.text === 'function') {
+    try {
+      return await file.text();
+    } catch {
+      // fall through to FileReader
+    }
+  }
+  if (typeof FileReader === 'undefined') return null;
+  return new Promise<string | null>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsText(file);
+  });
+}
+
 async function fileNeedsFieldName(file: File): Promise<boolean> {
   if (!file.name.toLowerCase().endsWith('.json')) return false;
+  const text = await readFileText(file);
+  if (text === null) return false;
   try {
-    return discoveryNeedsFieldName(JSON.parse(await file.text()));
+    return discoveryNeedsFieldName(JSON.parse(text));
   } catch {
     return false;
   }
@@ -157,6 +178,14 @@ export function DiscoverEntriesPage() {
       />
 
       <div className="card card-body space-y-5">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Upload Extracted Values</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            XLSX or JSON distinct-value exports from RStudio. Values are compared with the existing MasterList
+            reference baseline; no MasterList record is created or changed.
+          </p>
+        </div>
+
         <div
           onDragOver={(event) => {
             event.preventDefault();

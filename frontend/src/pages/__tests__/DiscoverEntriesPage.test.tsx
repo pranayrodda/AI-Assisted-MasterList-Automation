@@ -48,6 +48,8 @@ describe('DiscoverEntriesPage', () => {
     renderApp('/discover');
 
     expect(screen.getByRole('heading', { name: 'Discover MasterList Entries' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Upload Extracted Values' })).toBeInTheDocument();
+    expect(screen.getByText(/distinct-value exports from RStudio/)).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /CPUModel/ })).toBeEnabled();
     expect(screen.getByRole('option', { name: /instanceType/ })).toBeEnabled();
     expect(screen.getByRole('option', { name: /ServerOEM/ })).toBeEnabled();

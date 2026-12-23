@@ -202,9 +202,10 @@ Steps for an analyst:
 1. Export the distinct values from the RStudio query. Two shapes are accepted (maximum 20 MB, `.xlsx` or `.json`):
    a column export with `field_name`/`raw_value` columns plus optional `frequency` and context columns, or a
    single-column export of distinct values.
-2. Open **Discover Entries** (`/discover`), drop or choose the file, select the MasterList category
-   (`CPUModel`, `instanceType`, `ServerOEM`, or `OS`), and enter the field name when the export is a
-   single-column JSON payload. The `GPU` option is disabled because no reliable reference dataset exists yet.
+2. Open **Discover Entries** (`/discover`) and use the **Upload Extracted Values** panel: drop or choose the file,
+   select the MasterList category (`CPUModel`, `instanceType`, `ServerOEM`, or `OS`), and enter the field name when
+   the export is a single-column JSON payload (the page reads the JSON payload to detect this). The `GPU` option is
+   disabled because no reliable reference dataset exists yet.
 3. Submit. The page calls `POST /masterlist/discovery/upload`, shows structured validation errors when the file is
    rejected, and opens the results page for the new discovery ID.
 4. Review the results (`/discover/:discoveryId`): input totals, distinct values, total affected frequency,

@@ -56,7 +56,7 @@ describe('DiscoveryResultsPage', () => {
 
     expect(screen.getByText('configured_masterlist_reference')).toBeInTheDocument();
     expect(screen.getByText('MasterList_v3_CPUModel.xlsx')).toBeInTheDocument();
-    expect(screen.getByText('Approval not verified')).toBeInTheDocument();
+    expect(screen.getByText('Approval Not Verified')).toBeInTheDocument();
     expect(screen.getByText(/Do not treat these values as SME-approved/)).toBeInTheDocument();
     expect(screen.getByText(/A fuzzy candidate is never a/)).toBeInTheDocument();
     expect(screen.queryByText(/Missing reference data/)).not.toBeInTheDocument();
