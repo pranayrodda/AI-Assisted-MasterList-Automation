@@ -16,6 +16,7 @@ import type {
   UploadResponse,
   VerificationBreakdown,
 } from '../types/masterlist';
+import type { DiscoveryJob } from '../types/discovery';
 
 const TS = '2026-01-15T10:00:00.000Z';
 
@@ -305,6 +306,72 @@ export function makeUploadResponse(overrides: Partial<UploadResponse> = {}): Upl
     upload_timestamp: TS,
     failure_reason: null,
     validation_errors: [],
+    ...overrides,
+  };
+}
+
+export function makeDiscoveryJob(overrides: Partial<DiscoveryJob> = {}): DiscoveryJob {
+  return {
+    discovery_id: 'disc-1',
+    status: 'completed',
+    input_type: 'ANALYST_EXPORT',
+    input_format: 'format_a',
+    category: 'CPUModel',
+    field_name: 'CPUModel',
+    filename: 'cpu_model_export.json',
+    created_at: TS,
+    completed_at: TS,
+    junk_rules_version: '2',
+    category_registry_version: '1',
+    reference: {
+      source: 'configured_masterlist_reference',
+      workbook: 'MasterList_v3_CPUModel.xlsx',
+      source_files: ['MasterList_v3_CPUModel.xlsx'],
+      status: 'available',
+      approval_status: 'approval_not_verified',
+      candidate_count: 120,
+      alias_count: 0,
+      issues: [],
+      categories: {
+        CPUModel: {
+          status: 'available',
+          approval_status: 'approval_not_verified',
+          source_files: ['MasterList_v3_CPUModel.xlsx'],
+          source_sheets: ['CPUModel'],
+          candidate_count: 120,
+          alias_count: 0,
+          issues: [],
+        },
+      },
+      registry_version: '1',
+    },
+    reference_status: 'available',
+    input_summary: {
+      total_input_rows: 6,
+      distinct_value_count: 5,
+      duplicate_input_row_count: 1,
+      assumed_frequency_row_count: 0,
+    },
+    classification_counts: {
+      EXACT_MATCH: 2,
+      NORMALIZED_MATCH: 1,
+      POSSIBLE_ALIAS: 1,
+      UNRESOLVED: 1,
+    },
+    category_summary: {
+      CPUModel: {
+        EXACT_MATCH: 2,
+        NORMALIZED_MATCH: 1,
+        POSSIBLE_ALIAS: 1,
+        POSSIBLE_NEW_ENTRY: 0,
+        JUNK_OR_PLACEHOLDER: 0,
+        UNRESOLVED: 1,
+        NO_REFERENCE_DATA: 0,
+      },
+    },
+    total_affected_frequency: 12,
+    report_reference: 'discovery_report:disc-1',
+    report_download_url: '/masterlist/discovery/disc-1/download',
     ...overrides,
   };
 }

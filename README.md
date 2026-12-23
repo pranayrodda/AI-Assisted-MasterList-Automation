@@ -1,6 +1,6 @@
 # AMD AI-Assisted MasterList Automation
 
-The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download. Task 8A adds a standalone backend discovery and triage workflow that accepts analyst-exported distinct values (XLSX/JSON), compares them read-only with the configured MasterList, and generates a three-sheet XLSX discovery report without official website research or AI/LLM calls. Task 8A.1 extends that workflow to category-specific matching for `CPUModel`, `instanceType`, `ServerOEM`, and `OS` through a versioned category registry and a configurable, read-only reference loader; `GPU` remains unsupported.
+The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download. Task 8A adds a standalone backend discovery and triage workflow that accepts analyst-exported distinct values (XLSX/JSON), compares them read-only with the configured MasterList, and generates a three-sheet XLSX discovery report without official website research or AI/LLM calls. Task 8A.1 extends that workflow to category-specific matching for `CPUModel`, `instanceType`, `ServerOEM`, and `OS` through a versioned category registry and a configurable, read-only reference loader; `GPU` remains unsupported. Task 8A.2 makes that discovery workflow the primary React experience: analysts upload RStudio distinct-value exports on Discover Entries, review classifications on the discovery results page, and download the generated XLSX report, while the existing upload/source-fetch/proposal/review/export screens remain available under a separate Reference verification navigation group.
 
 ## Status at a glance
 
@@ -8,8 +8,9 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 |---|---|
 | Read-only gap analysis | **Implemented** |
 | RapidFuzz candidate suggestions | **Implemented** |
-| Analyst export discovery and triage (Task 8A) | **Implemented; backend only, no website or LLM** |
+| Analyst export discovery and triage (Task 8A) | **Implemented; backend API and React UI, no website or LLM** |
 | Multi-category MasterList matching (Task 8A.1) | **Implemented for CPUModel, instanceType, ServerOEM, and OS; GPU unsupported** |
+| Discovery-first frontend workflow (Task 8A.2): upload, results, report download, history, reference baseline | **Implemented; discovery is the primary navigation group** |
 | MasterList XLSX/JSON upload, entry persistence, and batch APIs | **Implemented** |
 | Approved official product-page fetching and evidence snapshots | **Implemented; initial allowlist** |
 | AMD CPU specification extraction and evidence-backed proposals | **Implemented; deterministic, no LLM** |
@@ -18,7 +19,7 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 | Local synthetic EPWD 3.0 generation and schema checks | **Implemented; retained development utility** |
 | Multi-vendor specification extractors | **Planned** |
 | Versioned reference knowledge base | **Planned** |
-| React frontend for MasterList automation | **Implemented; local Vite app, POC reviewer identity** |
+| React frontend for MasterList automation | **Implemented; local Vite app, discovery-first navigation, POC reviewer identity** |
 | LLM or external AI API | **Not implemented** |
 
 ## Current architecture
@@ -33,6 +34,7 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 8. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, dashboard readiness metrics, source-fetch, proposal, review, and export endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, proposal, review, and export APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
 9. **Verification readiness breakdown** (`backend/app/verification_readiness.py`, `GET /masterlist/dashboard/metrics`) classifies every entry in completed batches into `verifiable_pending`, `verified_or_processed`, or `not_verifiable` with a reason (`no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, `no_extractor_for_source`). Supported list types come from the extractor registry and accepted domains come from the configured allowlist through the existing URL validator, so nothing is hardcoded. The breakdown is computed on read and never mutates stored entries, snapshots, proposals, decisions, or exports.
 10. **Analyst export discovery and triage** (`backend/app/masterlist_discovery.py`, `backend/app/discovery_registry.py`, `backend/app/discovery_reference.py`, `backend/app/discovery_matching.py`, `backend/app/discovery_rules.py`, `backend/app/discovery_report.py`) parses analyst-exported distinct values (Format A columns or a single distinct-value column), resolves category-specific context, and compares them read-only with the configured MasterList. A versioned category registry declares each category's identity, required context, normalization, matching strategy, identifier protections, and junk scopes, so the pipeline has one dispatch point instead of per-category conditionals. Values are classified as exact, normalized, possible alias, possible new entry, junk/placeholder, unresolved, or no reference data. RapidFuzz candidates reuse the existing identifier guards; versioned junk rules are exact and field-scoped. Frequency is aggregated per value and per composite identity for prioritization, and discovery jobs/results are stored in `masterlist_automation_poc.masterlist_discovery_jobs`. No website fetching, AI, or LLM calls occur in Task 8A or 8A.1.
+11. **Discovery-first React frontend** (`frontend/src/pages/DiscoverEntriesPage.tsx`, `DiscoveryResultsPage.tsx`, `DiscoveryHistoryPage.tsx`, `ReferenceBaselinePage.tsx`, `frontend/src/services/masterlistApi.ts`, `frontend/src/services/discoverySession.ts`) calls only the existing discovery endpoints: `POST /masterlist/discovery/upload`, `GET /masterlist/discovery/{discovery_id}`, and `GET /masterlist/discovery/{discovery_id}/download`. The history and reference-baseline screens make no API calls because no listing or baseline-summary endpoint exists, and the most recent discovery is remembered in browser memory only for the current session. No screen reads MongoDB or holds credentials.
 
 The configured workbook is the only candidate source. The synthetic `processor_catalog` collection is never treated as reference knowledge. The workbook has no approval-status field; API responses therefore identify its approval status as `not_recorded_in_workbook`, and suggestions must not be interpreted as approved values.
 
@@ -85,11 +87,13 @@ frontend/
   legacy/index.html               # Retained standalone CPU Run Desk prototype (/ui/ mount)
   src/
     App.tsx, main.tsx             # Router and app entry
-    pages/                        # Dashboard, Upload, Batches, BatchDetails, Verification, Proposals, Review, Audit, Export
-    components/                   # Layout, common, proposal, review, and audit UI components
-    services/                     # Central fetch wrapper and typed MasterList API client
+    pages/                        # Discovery-first: Dashboard, DiscoverEntries, DiscoveryResults, DiscoveryHistory,
+                                  # ReferenceBaseline, WorkspacePicker; verification: Upload, Batches, BatchDetails,
+                                  # Verification, Proposals, Review, Audit, Export
+    components/                   # Layout (grouped navigation), common, proposal, review, and audit UI components
+    services/                     # Central fetch wrapper, typed MasterList/discovery API client, session discovery memory
     hooks/                        # In-memory POC reviewer identity context
-    types/, utils/, test/         # API types, formatting/safety helpers, test utilities
+    types/, utils/, test/         # API types (including discovery job/reference shapes), formatting/safety helpers, test utilities
 sample_data/
   .gitkeep                       # Client-provided schemas/workbooks are not tracked
 reports/                          # Existing generated synthetic-profile reports
@@ -179,10 +183,80 @@ npm run build        # Type check + production build into frontend/dist
 npm run preview      # Preview the built app locally
 ```
 
-### Local end-to-end workflow
+### MasterList discovery workflow (primary)
 
-1. Open the Dashboard (`/`) for metrics derived from real backend responses: "Rows uploaded" (entries across completed batches), "Ready to verify" (`verifiable_pending`), and "Cannot be verified yet" with a reason breakdown (`no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, `no_extractor_for_source`). "Pending verification" is replaced by these readiness metrics. Unavailable metrics display "Not available" rather than fabricated numbers.
-2. Upload an `.xlsx` or `.json` MasterList (maximum 20 MB) on `/upload`, choosing a list type when needed. The file is validated in the browser, sent to `POST /masterlist/upload`, and the batch details page shows status, batch ID, list type, record count, and validation errors.
+The application starts after an analyst has exported distinct values from RStudio. It does not run RStudio
+queries, extract EPDW data, clean benchmark data, or analyze performance. The existing MasterList workbooks are
+the reference baseline, and analysts no longer upload the baseline for discovery.
+
+The sidebar groups the screens by workflow:
+
+| Group | Screens |
+|---|---|
+| Primary workflow | Dashboard (`/`), Discover Entries (`/discover`), Discovery History (`/discover/history`) |
+| Reference verification | Batch History (`/batches`), Upload Reference List (`/upload`), Correction Proposals (`/proposals`), SME Review (`/review`), Audit History (`/audit`), Export (`/export`) |
+| Reference | Reference Baseline (`/reference-baseline`) |
+
+Steps for an analyst:
+
+1. Export the distinct values from the RStudio query. Two shapes are accepted (maximum 20 MB, `.xlsx` or `.json`):
+   a column export with `field_name`/`raw_value` columns plus optional `frequency` and context columns, or a
+   single-column export of distinct values.
+2. Open **Discover Entries** (`/discover`), drop or choose the file, select the MasterList category
+   (`CPUModel`, `instanceType`, `ServerOEM`, or `OS`), and enter the field name when the export is a
+   single-column JSON payload. The `GPU` option is disabled because no reliable reference dataset exists yet.
+3. Submit. The page calls `POST /masterlist/discovery/upload`, shows structured validation errors when the file is
+   rejected, and opens the results page for the new discovery ID.
+4. Review the results (`/discover/:discoveryId`): input totals, distinct values, total affected frequency,
+   registry version, the seven classification counts, reference source/status/approval, and the provisional
+   classifications notice. Possible aliases are suggestions, possible new entries are provisional,
+   `NO_REFERENCE_DATA` means a missing reference workbook rather than a new product, and a fuzzy candidate is
+   never presented as verified.
+5. Download the generated XLSX report from the results page (`GET /masterlist/discovery/{discovery_id}/download`).
+   The report contains Summary, Discovery Results, and Unmatched Priorities, and the browser does not modify it.
+6. **Discovery History** (`/discover/history`) explains that no discovery listing API exists yet and links to the
+   most recent run from the current session. That shortcut is browser memory only and is cleared on reload.
+
+Screen-to-endpoint mapping:
+
+| Screen | Request |
+|---|---|
+| Discover Entries | `POST /masterlist/discovery/upload` |
+| Discovery Results | `GET /masterlist/discovery/{discovery_id}` and `GET .../download` |
+| Discovery History | none — the listing endpoint does not exist yet |
+| Reference Baseline | none — configuration only, no baseline summary endpoint |
+| Dashboard | existing batch/metrics endpoints plus `GET /masterlist/discovery/{discovery_id}` for the session run |
+
+Dashboard behaviour: the primary cards show Existing Matches (exact + normalized), Possible Aliases, Possible New
+Entries, Unresolved Values, and Missing Reference Data for the most recent discovery run in this session.
+"Discovery Jobs" shows **Not available** because no discovery listing/aggregate endpoint exists, and no baseline
+reference upload is counted as active discovery work. Verification metrics remain in a separate secondary section.
+
+**Discover Entries is not the reference-verification upload.** `POST /masterlist/upload` belongs to the
+verification workflow and is never used for analyst distinct-value exports. The distinction is:
+
+- **Discovery** — analyst export → compare with the existing MasterList baseline → read-only discovery report.
+  Nothing is written to the MasterList and no correction proposal is created.
+- **Verification** — existing MasterList list → official source checks → correction proposals → SME approval →
+  approved-only export.
+
+Task 8A discovery results are not connected to correction proposals; that integration is Task 8B and is not
+implemented.
+
+**Reference Baseline** (`/reference-baseline`) is read-only. It documents the configured reference workbooks
+(`MASTERLIST_REFERENCE_FILES`, then the category sheet in `MASTERLIST_PATH`, then the registry defaults under
+`sample_data/`), the expected sheets, and the identity rules per category. Because the workbooks carry no approval
+metadata, every category is shown as `approval_not_verified`; no category is labeled SME-approved, and the page
+shows "Configuration only" instead of inventing availability or candidate counts. Per-run availability, candidate
+counts, and extraction issues appear on the discovery results page for that job.
+
+### Local reference-verification end-to-end workflow
+
+The screens below remain the existing verification workflow. They are preserved and reachable from the
+Reference verification navigation group; discovery is described above.
+
+1. Open the Dashboard (`/`). The primary section summarizes MasterList discovery (see above); the secondary "Reference verification" section shows metrics derived from real backend responses: "Rows uploaded" (entries across completed batches), "Ready to verify" (`verifiable_pending`), and "Cannot be verified yet" with a reason breakdown (`no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, `no_extractor_for_source`). "Pending verification" is replaced by these readiness metrics. Unavailable metrics display "Not available" rather than fabricated numbers.
+2. Upload an `.xlsx` or `.json` MasterList (maximum 20 MB) on `/upload`, choosing a list type when needed. This is the reference-verification upload, not the discovery workflow. The file is validated in the browser, sent to `POST /masterlist/upload`, and the batch details page shows status, batch ID, list type, record count, and validation errors.
 3. Browse upload history on `/batches` and open a batch on `/batches/:batchId` to inspect metadata, per-entry verification breakdown, paginated original entries, and source URLs. If the batch has zero verifiable rows (for example `OS_data.xlsx`), "Start source verification" is disabled and a short explanation is shown.
 4. Start source fetching on `/batches/:batchId/verify`. The page shows the same per-batch verification breakdown and keeps "Start source verification" disabled with an explanation when there are no verifiable rows. It polls `GET /masterlist/fetch-jobs/{job_id}` until the job completes or fails, stops polling on terminal states/unmount, and enables specification analysis only after fetching completes. Trigger `POST /masterlist/batches/{batch_id}/analyze` to create proposals.
 5. Inspect proposals on `/batches/:batchId/proposals`, filtered by comparison or review status. Evidence snippets, exact supporting text, snapshot references, and official source links can be expanded; proposals are clearly marked as suggestions until an SME approves them.
@@ -926,7 +1000,7 @@ These commands have local MongoDB guards. Do not use the legacy writer as the Ma
 3. **Export enhancements (planned):** capture original workbook sheet metadata and layout during upload for exact multi-sheet reconstruction, add authenticated export authorization, and add durable asynchronous export/reconciliation for large batches.
 4. **Additional official-source extractors:** implement Intel, Dell, AWS, Azure, and GCP extractors behind the existing pluggable interface.
 5. **Versioned reference knowledge:** store provenance, source evidence, approval state, and revisions in a governed reference store; the current workbook has no version or approval metadata.
-6. **Discovery follow-ups (Task 8B):** add official-source research for provisional new entries and aliases, durable discovery job processing/reconciliation, and SME-approved junk-rule additions; Task 8B is not implemented.
+6. **Discovery follow-ups (Task 8B):** add official-source research for provisional new entries and aliases, durable discovery job processing/reconciliation, a persisted discovery listing/history API behind the existing Discovery History screen, aggregate discovery metrics for the dashboard, a reference-baseline summary endpoint, and SME-approved junk-rule additions; Task 8B is not implemented.
 
 Approved corrections are applied only by the export workflow to in-memory copies and newly generated output files. Export does not modify uploaded entries, snapshots, proposals, decisions, or workbooks.
 
@@ -950,7 +1024,7 @@ npm test
 npm run build
 ```
 
-The Vitest + Testing Library suite uses mocked API responses and makes no live backend, MongoDB, or website requests. It covers upload file validation (type, emptiness, 20 MB limit), successful upload with idempotency key and navigation, rejected and failed uploads, batch listing and pagination, batch details with verification breakdown, entries pagination, disabled start-verification actions for zero-verifiable batches, dashboard readiness cards and reason breakdown, fetch-job polling and cleanup, analysis triggering after a completed fetch job, proposal comparison statuses and evidence expansion, individual approval confirmation, rejection with required reason, 409 version conflicts, group review evidence/counts/confirmation/conflicts, audit history and filters, XLSX and JSON exports, conflict and download failures, API error handling, empty states, and export download filename parsing. The build must pass `tsc --noEmit` and Vite production bundling.
+The Vitest + Testing Library suite uses mocked API responses and makes no live backend, MongoDB, or website requests. It covers upload file validation (type, emptiness, 20 MB limit), successful upload with idempotency key and navigation, rejected and failed uploads, batch listing and pagination, batch details with verification breakdown, entries pagination, disabled start-verification actions for zero-verifiable batches, dashboard readiness cards and reason breakdown, fetch-job polling and cleanup, analysis triggering after a completed fetch job, proposal comparison statuses and evidence expansion, individual approval confirmation, rejection with required reason, 409 version conflicts, group review evidence/counts/confirmation/conflicts, audit history and filters, XLSX and JSON exports, conflict and download failures, API error handling, empty states, and export download filename parsing. Task 8A.2 adds discovery coverage: file validation and the 20 MB limit, the four selectable categories with `GPU` disabled, the single-column field-name requirement, unsupported-extension rejection without an API call, the successful upload response and navigation to the result, structured 422 `validation_errors`, 503 upload errors, discovery result summary and all seven classification badges, `NO_REFERENCE_DATA` handling, the reference approval warning, XLSX report download success and failure, the report-disabled state while processing, 404 and retried result errors, the discovery-history "API not available" state and session shortcut, the reference-baseline configuration page, grouped navigation and routing, preserved verification screens, and the dashboard discovery cards with their `Not available` fallback. The build must pass `tsc --noEmit` and Vite production bundling.
 
 ## Known limitations
 
@@ -971,5 +1045,8 @@ The Vitest + Testing Library suite uses mocked API responses and makes no live b
 - Reviewer identity is kept only in browser memory for the session and sent as an unauthenticated request-supplied `reviewer_id`; reloading clears it. Uploaded MasterList contents are never persisted to `localStorage` or `sessionStorage`, and no credentials or AI keys are bundled in the frontend.
 - Frontend downloads use a short-lived browser blob URL for the generated export file; authoritative artifacts and hashes remain on the backend. The UI does not implement proposal revision reopening (the `needs_changes` → `pending` HTTP endpoint is still absent) or any production MongoDB update.
 - Dashboard metrics are derived only from completed real API responses. If the batch list exceeds 500 entries or a needed request fails, unavailable metrics show "Not available" instead of being fabricated; the dashboard does not display partial guessed totals. The metrics API retains the legacy `pending_verification` field as deprecated for backward compatibility; the UI uses the per-entry `verifiable_pending` and `not_verifiable` breakdown instead.
-- Task 8A discovery is a backend-only triage workflow. It performs no official website research and no AI/LLM reasoning; `POSSIBLE_ALIAS`, `POSSIBLE_NEW_ENTRY`, and `UNRESOLVED` are provisional and require SME review. `GPU` has no reliable reference dataset yet, so GPU values are accepted and reported as `UNRESOLVED`. Discovery jobs and results are stored only in `masterlist_automation_poc.masterlist_discovery_jobs` with no retention/cleanup job, and there is no React UI for Task 8A or 8A.1.
+- Task 8A discovery has a React UI (Task 8A.2) but still performs no official website research and no AI/LLM reasoning; `POSSIBLE_ALIAS`, `POSSIBLE_NEW_ENTRY`, and `UNRESOLVED` are provisional and require SME review. `GPU` has no reliable reference dataset yet, so the UI disables GPU selection and the API reports GPU values as `UNRESOLVED`. Discovery jobs and results are stored only in `masterlist_automation_poc.masterlist_discovery_jobs` with no retention/cleanup job.
+- There is no discovery listing, aggregate, or history API, so Discovery History states that the API is unavailable and the dashboard shows `Discovery Jobs` as `Not available`. The only cross-screen discovery shortcut is the most recent run held in browser memory for the current session; it is not persisted and is cleared on reload. Dashboard discovery cards reflect that single session run rather than persisted totals.
+- There is no reference-baseline summary API, so the Reference Baseline page documents configured workbook paths and identity rules only. It does not read the workbooks, count candidates, or report runtime availability, and every category is shown as `approval_not_verified` because the workbooks carry no approval metadata.
+- Task 8A discovery results are not connected to correction proposals or SME review; promoting provisional entries and aliases is Task 8B and is not implemented.
 - Task 8A.1 reference data is only as complete as the configured workbooks. The default per-category paths are not tracked in Git, so without `MASTERLIST_REFERENCE_FILES` or a combined `MASTERLIST_PATH` workbook the affected categories report `NO_REFERENCE_DATA` rather than guessing. Reference workbooks carry no approval metadata, so every reference is reported as `approval_not_verified` even when it is configured per category. Approved aliases exist only when the workbook provides an alias sheet or `MASTERLIST_MANUFACTURER_ALIASES` is set; otherwise near matches remain `POSSIBLE_ALIAS`.

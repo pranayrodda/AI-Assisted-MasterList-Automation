@@ -25,6 +25,10 @@ import type {
   StartFetchResponse,
   UploadResponse,
 } from '../types/masterlist';
+import type {
+  DiscoveryJob,
+  DiscoveryUploadOptions,
+} from '../types/discovery';
 
 export interface ProposalListParams {
   limit?: number;
@@ -175,6 +179,43 @@ export const masterlistApi = {
     const filename = filenameFromDisposition(
       response.headers.get('content-disposition'),
       `masterlist_${exportId}`,
+    );
+    return { blob, filename };
+  },
+
+  /**
+   * Uploads an analyst distinct-value export to the discovery workflow.
+   * This is not the reference-verification upload at POST /masterlist/upload.
+   */
+  uploadDiscovery(file: File, options: DiscoveryUploadOptions = {}) {
+    const form = new FormData();
+    form.append('file', file);
+    if (options.category) form.append('category', options.category);
+    const fieldName = options.fieldName?.trim();
+    if (fieldName) form.append('field_name', fieldName);
+    return request<DiscoveryJob>('/masterlist/discovery/upload', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  getDiscovery(discoveryId: string) {
+    return request<DiscoveryJob>(
+      `/masterlist/discovery/${encodeURIComponent(discoveryId)}`,
+    );
+  },
+
+  async downloadDiscoveryReport(
+    discoveryId: string,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const response = await fetch(
+      `${API_BASE_URL}/masterlist/discovery/${encodeURIComponent(discoveryId)}/download`,
+    );
+    if (!response.ok) throw await toApiError(response);
+    const blob = await response.blob();
+    const filename = filenameFromDisposition(
+      response.headers.get('content-disposition'),
+      `masterlist_discovery_${discoveryId}.xlsx`,
     );
     return { blob, filename };
   },

@@ -2,36 +2,115 @@ import { useState, type ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useReviewer } from '../../hooks/ReviewerContext';
 
-const navItems = [
+const navGroups = [
   {
-    to: '/',
-    label: 'Dashboard',
-    end: true,
-    icon: (
-      <path strokeLinecap="round" strokeLinejoin="round" d="M4 13h6V4H4v9Zm0 7h6v-5H4v5Zm10 0h6v-9h-6v9Zm0-16v5h6V4h-6Z" />
-    ),
+    label: 'Primary workflow',
+    items: [
+      {
+        to: '/',
+        label: 'Dashboard',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 13h6V4H4v9Zm0 7h6v-5H4v5Zm10 0h6v-9h-6v9Zm0-16v5h6V4h-6Z" />
+        ),
+      },
+      {
+        to: '/discover',
+        label: 'Discover Entries',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-4.35-4.35M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z" />
+        ),
+      },
+      {
+        to: '/discover/history',
+        label: 'Discovery History',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 2M3 12a9 9 0 1 0 9-9 9 9 0 0 0-7.5 4M3 4v5h5" />
+        ),
+      },
+    ],
   },
   {
-    to: '/upload',
-    label: 'Upload',
-    end: false,
-    icon: (
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 16V4m0 0L7 9m5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-    ),
+    label: 'Reference verification',
+    items: [
+      {
+        to: '/batches',
+        label: 'Batch History',
+        end: false,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+        ),
+      },
+      {
+        to: '/upload',
+        label: 'Upload Reference List',
+        end: false,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 16V4m0 0L7 9m5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        ),
+      },
+      {
+        to: '/proposals',
+        label: 'Correction Proposals',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2m-6 9 2 2 4-4" />
+        ),
+      },
+      {
+        to: '/review',
+        label: 'SME Review',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+        ),
+      },
+      {
+        to: '/audit',
+        label: 'Audit History',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M8 6h8M8 12h8M8 18h5M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z" />
+        ),
+      },
+      {
+        to: '/export',
+        label: 'Export',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16" />
+        ),
+      },
+    ],
   },
   {
-    to: '/batches',
-    label: 'Batches',
-    end: false,
-    icon: (
-      <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-    ),
+    label: 'Reference',
+    items: [
+      {
+        to: '/reference-baseline',
+        label: 'Reference Baseline',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 7c0-1.66 3.58-3 8-3s8 1.34 8 3-3.58 3-8 3-8-1.34-8-3Zm0 0v10c0 1.66 3.58 3 8 3s8-1.34 8-3V7" />
+        ),
+      },
+    ],
   },
 ];
 
 function pageTitle(pathname: string): string {
   if (pathname === '/') return 'Dashboard';
-  if (pathname.startsWith('/upload')) return 'Upload MasterList';
+  if (pathname === '/discover') return 'Discover MasterList Entries';
+  if (pathname === '/discover/history') return 'Discovery History';
+  if (/^\/discover\/[^/]+/.test(pathname)) return 'Discovery Results';
+  if (pathname === '/reference-baseline') return 'Reference Baseline';
+  if (pathname === '/proposals') return 'Correction Proposals';
+  if (pathname === '/review') return 'SME Review';
+  if (pathname === '/audit') return 'Audit History';
+  if (pathname === '/export') return 'MasterList Export';
+  if (pathname.startsWith('/upload')) return 'Upload Reference List';
   if (pathname === '/batches') return 'Batch History';
   if (/^\/batches\/[^/]+\/verify/.test(pathname)) return 'Source Verification';
   if (/^\/batches\/[^/]+\/proposals/.test(pathname)) return 'Correction Proposals';
@@ -65,25 +144,34 @@ export function AppLayout({ children }: { children: ReactNode }) {
           <p className="text-xs text-slate-400">Automation POC</p>
         </div>
       </div>
-      <nav aria-label="Main navigation" className="flex-1 space-y-1 px-3 py-4">
-        {navItems.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            className={linkClass}
-            onClick={() => setMobileOpen(false)}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4" aria-hidden="true">
-              {item.icon}
-            </svg>
-            {item.label}
-          </NavLink>
+      <nav aria-label="Main navigation" className="flex-1 space-y-4 overflow-y-auto px-3 py-4">
+        {navGroups.map((group) => (
+          <div key={group.label}>
+            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              {group.label}
+            </p>
+            <div className="space-y-1">
+              {group.items.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  className={linkClass}
+                  onClick={() => setMobileOpen(false)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4" aria-hidden="true">
+                    {item.icon}
+                  </svg>
+                  {item.label}
+                </NavLink>
+              ))}
+            </div>
+          </div>
         ))}
       </nav>
       <div className="border-t border-white/10 px-5 py-4 text-xs leading-relaxed text-slate-400">
         <p className="font-medium text-slate-300">Local POC workspace</p>
-        <p className="mt-1">No production database writes. Export creates local files only.</p>
+        <p className="mt-1">No production database writes. Discovery reports and exports are generated locally.</p>
       </div>
     </div>
   );

@@ -72,3 +72,35 @@ export function comparisonLabel(value?: string | null): string {
       return value || 'Unknown';
   }
 }
+
+const discoveryTones: Record<string, Tone> = {
+  EXACT_MATCH: 'green',
+  NORMALIZED_MATCH: 'blue',
+  POSSIBLE_ALIAS: 'amber',
+  POSSIBLE_NEW_ENTRY: 'purple',
+  JUNK_OR_PLACEHOLDER: 'neutral',
+  UNRESOLVED: 'red',
+  NO_REFERENCE_DATA: 'red',
+};
+
+const discoveryLabels: Record<string, string> = {
+  EXACT_MATCH: 'Exact match',
+  NORMALIZED_MATCH: 'Normalized match',
+  POSSIBLE_ALIAS: 'Possible alias',
+  POSSIBLE_NEW_ENTRY: 'Possible new entry',
+  JUNK_OR_PLACEHOLDER: 'Junk / placeholder',
+  UNRESOLVED: 'Unresolved',
+  NO_REFERENCE_DATA: 'No reference data',
+};
+
+/**
+ * Discovery classifications are never "verified" beyond an exact or
+ * normalized reference match: aliases and new entries stay provisional.
+ */
+export function discoveryTone(value?: string | null): Tone {
+  return discoveryTones[(value ?? '').toUpperCase()] ?? 'neutral';
+}
+
+export function discoveryLabel(value: string): string {
+  return discoveryLabels[value.toUpperCase()] ?? value;
+}

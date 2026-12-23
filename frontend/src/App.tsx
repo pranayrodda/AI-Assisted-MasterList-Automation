@@ -5,17 +5,30 @@ import { AuditPage } from './pages/AuditPage';
 import { BatchDetailsPage } from './pages/BatchDetailsPage';
 import { BatchesPage } from './pages/BatchesPage';
 import { Dashboard } from './pages/Dashboard';
+import { DiscoverEntriesPage } from './pages/DiscoverEntriesPage';
+import { DiscoveryHistoryPage } from './pages/DiscoveryHistoryPage';
+import { DiscoveryResultsPage } from './pages/DiscoveryResultsPage';
 import { ExportPage } from './pages/ExportPage';
 import { ProposalsPage } from './pages/ProposalsPage';
+import { ReferenceBaselinePage } from './pages/ReferenceBaselinePage';
 import { ReviewPage } from './pages/ReviewPage';
 import { UploadPage } from './pages/UploadPage';
 import { VerificationPage } from './pages/VerificationPage';
+import { WorkspacePickerPage } from './pages/WorkspacePickerPage';
 
 export function AppRoutes() {
   return (
     <AppLayout>
       <Routes>
         <Route path="/" element={<Dashboard />} />
+        <Route path="/discover" element={<DiscoverEntriesPage />} />
+        <Route path="/discover/history" element={<DiscoveryHistoryPage />} />
+        <Route path="/discover/:discoveryId" element={<DiscoveryResultsPage />} />
+        <Route path="/reference-baseline" element={<ReferenceBaselinePage />} />
+        <Route path="/proposals" element={<WorkspacePickerPage section="proposals" />} />
+        <Route path="/review" element={<WorkspacePickerPage section="review" />} />
+        <Route path="/audit" element={<WorkspacePickerPage section="audit" />} />
+        <Route path="/export" element={<WorkspacePickerPage section="export" />} />
         <Route path="/upload" element={<UploadPage />} />
         <Route path="/batches" element={<BatchesPage />} />
         <Route path="/batches/:batchId" element={<BatchDetailsPage />} />

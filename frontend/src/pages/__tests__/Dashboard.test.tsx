@@ -1,12 +1,18 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { forgetRecentDiscovery, rememberDiscovery } from '../../services/discoverySession';
 import {
   makeBatchList,
   makeBatchSummary,
   makeDashboardMetrics,
+  makeDiscoveryJob,
 } from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
+
+afterEach(() => {
+  forgetRecentDiscovery();
+});
 
 function statCardText(label: string): string {
   const labelElement = screen.getByText(label);
@@ -157,8 +163,82 @@ describe('Dashboard', () => {
     expect(statValue('Rows uploaded')).toBe('5');
     expect(statValue('Ready to verify')).toBe('2');
     expect(statValue('Cannot be verified yet')).toBe('2');
-    expect(screen.getAllByText('Not available')).toHaveLength(4);
+    // 6 discovery cards (no discovery run in this session) + 4 verification
+    // metrics that cannot be derived from the incomplete batch listing.
+    expect(screen.getAllByText('Not available')).toHaveLength(10);
     expect(requestedPaths(fetchMock)).not.toContain('/masterlist/batches/batch-1');
+    expect(
+      requestedPaths(fetchMock).some((path) => path.startsWith('/masterlist/discovery')),
+    ).toBe(false);
+  });
+
+  it('fills the discovery cards from the most recent session discovery', async () => {
+    rememberDiscovery({
+      discovery_id: 'disc-1',
+      category: 'CPUModel',
+      filename: 'cpu_model_export.json',
+      created_at: '2026-01-15T10:00:00.000Z',
+    });
+    const fetchMock = mockFetch((url) => {
+      if (url.pathname === '/masterlist/batches') {
+        return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
+      }
+      if (url.pathname === '/masterlist/dashboard/metrics') {
+        return jsonResponse(makeDashboardMetrics());
+      }
+      if (url.pathname === '/masterlist/discovery/disc-1') {
+        return jsonResponse(makeDiscoveryJob());
+      }
+      throw new Error(`Unexpected request ${url.pathname}`);
+    });
+
+    renderApp('/');
+
+    expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
+    expect(requestedPaths(fetchMock)).toContain('/masterlist/discovery/disc-1');
+
+    expect(statValue('Discovery Jobs')).toBe('Not available');
+    expect(statValue('Existing Matches')).toBe('3');
+    expect(statCardText('Existing Matches')).toContain('From session discovery disc-1');
+    expect(statValue('Possible Aliases')).toBe('1');
+    expect(statValue('Possible New Entries')).toBe('0');
+    expect(statValue('Unresolved Values')).toBe('1');
+    expect(statValue('Missing Reference Data')).toBe('0');
+    expect(screen.getByRole('link', { name: 'View latest discovery result' })).toHaveAttribute(
+      'href',
+      '/discover/disc-1',
+    );
+  });
+
+  it('falls back to Not available when the session discovery cannot be loaded', async () => {
+    rememberDiscovery({ discovery_id: 'disc-1', category: 'CPUModel' });
+    mockFetch((url) => {
+      if (url.pathname === '/masterlist/batches') {
+        return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
+      }
+      if (url.pathname === '/masterlist/dashboard/metrics') {
+        return jsonResponse(
+          makeDashboardMetrics({ total_entries: 5, verifiable_pending: 2, not_verifiable: 2 }),
+        );
+      }
+      if (url.pathname === '/masterlist/discovery/disc-1') {
+        return jsonResponse({ detail: 'Discovery result is unavailable.' }, { status: 503 });
+      }
+      throw new Error(`Unexpected request ${url.pathname}`);
+    });
+
+    renderApp('/');
+
+    expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
+    expect(statValue('Existing Matches')).toBe('Not available');
+    expect(statValue('Possible Aliases')).toBe('Not available');
+    expect(screen.queryByRole('link', { name: 'View latest discovery result' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Discovery result is unavailable.')).not.toBeInTheDocument();
+
+    // Verification metrics still load from their own endpoints.
+    expect(statValue('Rows uploaded')).toBe('5');
+    expect(statValue('Ready to verify')).toBe('2');
+    expect(statValue('Cannot be verified yet')).toBe('2');
   });
 
   it('shows zero metrics and an empty state when no batches exist', async () => {

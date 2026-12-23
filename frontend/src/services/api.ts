@@ -50,6 +50,19 @@ export function getErrorStatus(error: unknown): number | null {
   return error instanceof ApiError ? error.status : null;
 }
 
+/**
+ * Returns the `validation_errors` list from a structured FastAPI 422 detail
+ * such as `{ message, validation_errors }`, or an empty list.
+ */
+export function validationErrorsFrom(error: unknown): string[] {
+  if (!(error instanceof ApiError)) return [];
+  const detail = error.detail;
+  if (!detail || typeof detail !== 'object') return [];
+  const errors = (detail as Record<string, unknown>).validation_errors;
+  if (!Array.isArray(errors)) return [];
+  return errors.filter((item): item is string => typeof item === 'string');
+}
+
 async function parseErrorBody(response: Response): Promise<unknown> {
   const contentType = response.headers.get('content-type') ?? '';
   if (contentType.includes('application/json')) {
