@@ -1,0 +1,55 @@
+{
+  "category": "OS",
+  "field_name": "OS",
+  "synthetic": true,
+  "description": "Synthetic Task 8A.1 analyst export for OS. Values are illustrative only; this file is not approved MasterList data and is never used as a reference source.",
+  "rows": [
+    {
+      "field_name": "OS",
+      "raw_value": "RHEL 9.6",
+      "frequency": 50
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "Red Hat Enterprise Linux 9.6",
+      "frequency": 20
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "RHEL",
+      "frequency": 4,
+      "Distribution": "RHEL",
+      "Version": "9.6"
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "RHEL 9.5",
+      "frequency": 8
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "RHEL 8.10",
+      "frequency": 5
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "Ubuntu 24.04",
+      "frequency": 15
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "Ubuntu 22.04",
+      "frequency": 6
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "Solaris 11.4",
+      "frequency": 2
+    },
+    {
+      "field_name": "OS",
+      "raw_value": "RHEL",
+      "frequency": 1
+    }
+  ]
+}

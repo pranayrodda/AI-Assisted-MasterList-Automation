@@ -1,0 +1,43 @@
+{
+  "category": "instanceType",
+  "field_name": "instanceType",
+  "synthetic": true,
+  "description": "Synthetic Task 8A.1 analyst export for instanceType. Values are illustrative only; this file is not approved MasterList data and is never used as a reference source.",
+  "rows": [
+    {
+      "field_name": "instanceType",
+      "raw_value": "m7a.4xlarge",
+      "frequency": 60,
+      "CloudProvider": "AWS"
+    },
+    {
+      "field_name": "instanceType",
+      "raw_value": "m7a.4xl",
+      "frequency": 15,
+      "CloudProvider": "AWS"
+    },
+    {
+      "field_name": "instanceType",
+      "raw_value": "m7a.16xlarge",
+      "frequency": 9,
+      "CloudProvider": "AWS"
+    },
+    {
+      "field_name": "instanceType",
+      "raw_value": "m7a.4xlarge",
+      "frequency": 7,
+      "CloudProvider": "Azure"
+    },
+    {
+      "field_name": "instanceType",
+      "raw_value": "Standard_D8as_v5",
+      "frequency": 20,
+      "CloudProvider": "Azure"
+    },
+    {
+      "field_name": "instanceType",
+      "raw_value": "n2-standard-8",
+      "frequency": 3
+    }
+  ]
+}

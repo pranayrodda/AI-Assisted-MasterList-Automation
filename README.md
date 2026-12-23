@@ -1,6 +1,6 @@
 # AMD AI-Assisted MasterList Automation
 
-The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download. Task 8A adds a standalone backend discovery and triage workflow that accepts analyst-exported distinct values (XLSX/JSON), compares them read-only with the configured MasterList, and generates a three-sheet XLSX discovery report without official website research or AI/LLM calls.
+The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download. Task 8A adds a standalone backend discovery and triage workflow that accepts analyst-exported distinct values (XLSX/JSON), compares them read-only with the configured MasterList, and generates a three-sheet XLSX discovery report without official website research or AI/LLM calls. Task 8A.1 extends that workflow to category-specific matching for `CPUModel`, `instanceType`, `ServerOEM`, and `OS` through a versioned category registry and a configurable, read-only reference loader; `GPU` remains unsupported.
 
 ## Status at a glance
 
@@ -9,6 +9,7 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 | Read-only gap analysis | **Implemented** |
 | RapidFuzz candidate suggestions | **Implemented** |
 | Analyst export discovery and triage (Task 8A) | **Implemented; backend only, no website or LLM** |
+| Multi-category MasterList matching (Task 8A.1) | **Implemented for CPUModel, instanceType, ServerOEM, and OS; GPU unsupported** |
 | MasterList XLSX/JSON upload, entry persistence, and batch APIs | **Implemented** |
 | Approved official product-page fetching and evidence snapshots | **Implemented; initial allowlist** |
 | AMD CPU specification extraction and evidence-backed proposals | **Implemented; deterministic, no LLM** |
@@ -31,7 +32,7 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 7. **Approved-only export** (`backend/app/export_service.py`) reads uploaded entries and their proposals, selects only `review_status = approved`, re-validates each linked decision, proposal version, evidence, original value, target path, and conflict rules, then applies approved values to deep-copied records. It generates a new XLSX or JSON artifact with an optional audit report, stores export metadata and SHA-256 hashes in `masterlist_automation_poc.exports`, and writes files to a controlled local export directory outside Git. Export never modifies uploaded entries, snapshots, proposals, decisions, original files, or production databases.
 8. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, dashboard readiness metrics, source-fetch, proposal, review, and export endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, proposal, review, and export APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
 9. **Verification readiness breakdown** (`backend/app/verification_readiness.py`, `GET /masterlist/dashboard/metrics`) classifies every entry in completed batches into `verifiable_pending`, `verified_or_processed`, or `not_verifiable` with a reason (`no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, `no_extractor_for_source`). Supported list types come from the extractor registry and accepted domains come from the configured allowlist through the existing URL validator, so nothing is hardcoded. The breakdown is computed on read and never mutates stored entries, snapshots, proposals, decisions, or exports.
-10. **Analyst export discovery and triage** (`backend/app/masterlist_discovery.py`, `backend/app/discovery_rules.py`, `backend/app/discovery_report.py`) parses analyst-exported distinct values (Format A columns or a single distinct-value column), normalizes them deterministically, and compares them read-only with the configured MasterList. Values are classified as exact, normalized, possible alias, possible new entry, junk/placeholder, or unresolved. RapidFuzz candidates reuse the existing identifier guards; versioned junk rules are exact and field-scoped. Frequency is aggregated only for prioritization, and discovery jobs/results are stored in `masterlist_automation_poc.masterlist_discovery_jobs`. No website fetching, AI, or LLM calls occur in Task 8A.
+10. **Analyst export discovery and triage** (`backend/app/masterlist_discovery.py`, `backend/app/discovery_registry.py`, `backend/app/discovery_reference.py`, `backend/app/discovery_matching.py`, `backend/app/discovery_rules.py`, `backend/app/discovery_report.py`) parses analyst-exported distinct values (Format A columns or a single distinct-value column), resolves category-specific context, and compares them read-only with the configured MasterList. A versioned category registry declares each category's identity, required context, normalization, matching strategy, identifier protections, and junk scopes, so the pipeline has one dispatch point instead of per-category conditionals. Values are classified as exact, normalized, possible alias, possible new entry, junk/placeholder, unresolved, or no reference data. RapidFuzz candidates reuse the existing identifier guards; versioned junk rules are exact and field-scoped. Frequency is aggregated per value and per composite identity for prioritization, and discovery jobs/results are stored in `masterlist_automation_poc.masterlist_discovery_jobs`. No website fetching, AI, or LLM calls occur in Task 8A or 8A.1.
 
 The configured workbook is the only candidate source. The synthetic `processor_catalog` collection is never treated as reference knowledge. The workbook has no approval-status field; API responses therefore identify its approval status as `not_recorded_in_workbook`, and suggestions must not be interpreted as approved values.
 
@@ -47,6 +48,9 @@ backend/
     masterlist_suggestions.py     # RapidFuzz candidate ranking
     masterlist_uploads.py         # In-memory XLSX/JSON validation and metadata extraction
     masterlist_discovery.py       # Analyst export parsing, discovery classification, job storage
+    discovery_registry.py         # Versioned category registry (identity, context, matching, protections)
+    discovery_reference.py        # Configurable, read-only per-category reference loader
+    discovery_matching.py         # Category-specific deterministic matching strategies
     discovery_rules.py            # Versioned, field-scoped junk/placeholder rules
     discovery_report.py           # Three-sheet XLSX discovery report generation
     masterlist_upload_store.py    # Batch lifecycle, entry persistence, and indexes
@@ -90,6 +94,7 @@ sample_data/
   .gitkeep                       # Client-provided schemas/workbooks are not tracked
 reports/                          # Existing generated synthetic-profile reports
 tests/                            # API, analyzer, generator, and legacy regression tests
+  fixtures/synthetic_analyst_exports/  # Labelled synthetic analyst exports for Task 8A.1
 ```
 
 Legacy profiling and hygiene files remain because they are referenced by command-line entry points and current tests. Removing or relocating them would break tested functionality without helping the current MasterList workflow. The existing `/ui/` prototype is likewise retained but is not part of this project phase.
@@ -115,7 +120,9 @@ AMD-provided schemas, the data dictionary, and MasterList workbooks under `sampl
 | `MONGODB_DATABASE` | Database used by `/health/db` | `amd_ai_data_hygiene` |
 | `MONGODB_SOURCE_DATABASE` | Synthetic EPWD source for gap analysis, suggestions, and legacy pipeline | `compute_benchmark_dw_synthetic` |
 | `MONGODB_HYGIENE_DATABASE` | Separate output database for the legacy writer only | `compute_benchmark_hygiene_synthetic` |
-| `MASTERLIST_PATH` | Local reference workbook path | `sample_data/MasterList_v3.xlsx` |
+| `MASTERLIST_PATH` | Local combined reference workbook path | `sample_data/MasterList_v3.xlsx` |
+| `MASTERLIST_REFERENCE_FILES` | Optional JSON mapping of category to its own reference workbook (read-only) | empty |
+| `MASTERLIST_MANUFACTURER_ALIASES` | Optional JSON mapping of approved manufacturer aliases | empty |
 | `MONGODB_SERVER_SELECTION_TIMEOUT_MS` | MongoDB server-selection timeout | `5000` |
 | `OFFICIAL_SOURCE_DOMAINS` | Comma-separated official host roots; subdomains are allowed | `amd.com,intel.com,dell.com,aws.amazon.com,learn.microsoft.com,cloud.google.com` |
 | `SOURCE_FETCH_TIMEOUT_SECONDS` | Per-request socket timeout | `10` |
@@ -761,7 +768,7 @@ SKU suffixes, numeric identifiers/version tokens, cloud instance generation/size
 
 Gap analysis and suggestions only read the synthetic database and configured workbook. They do not update MongoDB or approve suggestions. Official pages are accessed only through the separately described allowlisted fetch API; no AI services are contacted.
 
-### Analyst export discovery and triage (Task 8A)
+### Analyst export discovery and triage (Task 8A / 8A.1)
 
 ```text
 POST /masterlist/discovery/upload
@@ -773,16 +780,51 @@ GET  /masterlist/discovery/{discovery_id}
 GET  /masterlist/discovery/{discovery_id}/download
 ```
 
-Task 8A runs after analysts export distinct values from RStudio. It compares those values with the existing configured MasterList workbook (`MASTERLIST_PATH`, default `sample_data/MasterList_v3.xlsx`), which is used read-only. Analyst-exported values are never treated as approved reference data and are never promoted into the MasterList. Because the workbook has no approval field, the reference status is reported as `approval_not_verified`; no SME approval metadata is fabricated. **No official website fetching, AI, or LLM calls occur in Task 8A.**
+Task 8A runs after analysts export distinct values from RStudio. It compares those values with the existing configured MasterList reference workbooks, which are used read-only. Analyst-exported values are never treated as approved reference data and are never promoted into the MasterList. Because the workbooks have no approval field, the reference approval status is reported as `approval_not_verified`; no SME approval metadata is fabricated. **No official website fetching, AI, or LLM calls occur in Task 8A or 8A.1.**
+
+#### Category registry (Task 8A.1)
+
+`backend/app/discovery_registry.py` is the single source of truth for how each category is parsed, matched, and reported. Each registry entry declares the category name, accepted input fields, reference source, canonical identity, required context, normalization, matching strategy, identifier-protection rule, junk scopes, reference approval status, and the registry version (`CATEGORY_REGISTRY_VERSION`, currently `1`). Behaviour is configuration rather than scattered category conditionals, and every stored discovery job records the registry version and the per-category settings that produced its classifications. Original analyst field names are preserved in reports.
+
+| Category | Composite identity | Required context | Identifier protection | Matching strategy |
+|---|---|---|---|---|
+| `CPUModel` | CPUModel + CPUManufacturer when available | none (a missing manufacturer is flagged when it affects the identity) | model numbers, SKU suffixes, processor generations | deterministic exact/normalized, approved alias, RapidFuzz candidates |
+| `instanceType` | CloudProvider + instanceType | `CloudProvider` | instance family, generation, size, provider | deterministic exact/normalized, approved alias, RapidFuzz candidates |
+| `ServerOEM` | Manufacturer + Model | `Manufacturer` | manufacturer identity, model numbers and suffixes | deterministic exact/normalized, approved alias, RapidFuzz candidates |
+| `OS` | Distribution + exact version | `Version` or a parseable version token | exact version tokens (`8.10 != 8.1`), no cross-distribution matching | exact version-token matching; no fuzzy equivalence |
+| `GPU` | not defined | n/a | n/a | not implemented; values are stored and reported as `UNRESOLVED` |
+
+#### Reference configuration (Task 8A.1)
+
+Reference values are read from XLSX workbooks and never written:
+
+- `MASTERLIST_REFERENCE_FILES` — optional JSON object mapping a category to its own workbook, for example `{"CPUModel": "C:/refs/MasterList_v3_CPUModel.xlsx", "OS": "C:/refs/OS_data.xlsx"}`. Category keys accept the same aliases as the upload API.
+- Without a mapping, each category falls back to its sheet in the combined workbook (`MASTERLIST_PATH`), then to the registry default path (`sample_data/MasterList_v3_CPUModel.xlsx`, `sample_data/MasterList_v3_instanceType.xlsx`, `sample_data/MasterList_v3_OEM_server.xlsx`, `sample_data/OS_data.xlsx`).
+- `MASTERLIST_MANUFACTURER_ALIASES` — optional JSON object of approved manufacturer aliases, for example `{"Hewlett Packard Enterprise": "HPE"}`. Legal entity names are not assumed equivalent without such an alias.
+
+Reference entries are deduplicated by composite identity for matching; the stored workbook is never rewritten, sorted, or promoted. When no usable reference exists for a category, values are classified as `NO_REFERENCE_DATA` (never `POSSIBLE_NEW_ENTRY`), the job reports `reference.status = missing`, and the report instructs the analyst to configure the workbook first. Reference workbooks supplied through these settings are treated as approved-by-configuration only, which is why the approval status remains `approval_not_verified`.
+
+#### Supported input formats
 
 Accepted inputs (maximum 20 MiB):
 
-- **Format A** — `field_name`, `raw_value`, optional `frequency`, optional `context`. XLSX uses these as headers; JSON uses `{ "category": "CPUModel", "rows": [ { "field_name": "CPUModel", "raw_value": "AMD EPYC 9654", "frequency": 12, "context": "export" } ] }`.
+- **Format A** — `field_name`, `raw_value`, optional `frequency`, optional `context`, plus any category context column (for example `CPUManufacturer`, `CloudProvider`, `Manufacturer`, `Distribution`, `Version`). XLSX uses these as headers; JSON uses `{ "category": "CPUModel", "rows": [ { "field_name": "CPUModel", "raw_value": "AMD EPYC 9654", "frequency": 12, "CPUManufacturer": "AMD" } ] }`.
 - **Format B** — one column of distinct values. The request (or JSON payload) must supply `category` and `field_name`. JSON may use `{ "category": "CPUModel", "field_name": "CPUModel", "values": ["AMD EPYC 9654"] }`.
 
 Validation rejects unsupported extensions, files over 20 MiB, empty files, malformed XLSX/JSON, missing `raw_value`, invalid frequencies (non-integral, non-numeric, or below 1), unsupported categories, and missing category/field metadata with HTTP 422 and a `validation_errors` list. Blank `raw_value` cells are retained and classified as placeholders rather than discarded. Duplicate raw values are aggregated; original row references and frequencies are preserved.
 
-`CPUModel` matching is implemented. `instanceType`, `ServerOEM`, `GPU`, and `OS` are accepted for future categories, but every value is stored as `UNRESOLVED` with a "not implemented in Task 8A" reason; no vendor-specific matching runs for them.
+Context columns are optional but discriminating: `CPUModel` accepts `CPUManufacturer`, `Model` (full model name), `Family`, and `Core count`; `instanceType` accepts `CloudProvider` and `Instance family`; `ServerOEM` accepts `Manufacturer` and `Model`; `OS` accepts `Distribution` and `Version`. Context that is genuinely unavailable does not block the upload, but the composite identity is marked ambiguous (`identity_ambiguous`) and the row requires SME confirmation. Context participates in frequency aggregation: rows that differ only by a composite-identity discriminator are never merged.
+
+#### Matching rules per category
+
+Matching is deterministic and identity-aware; fuzzy similarity only produces candidates:
+
+- **CPUModel** — exact value, then deterministic normalization, then an approved alias, then RapidFuzz candidates. `9654 != 9654P`, `9754 != 9754S`, and `9654 != 9655`, because digit-bearing model tokens must agree exactly. When the export also carries the full `Model` name, both identifiers must agree; a CPUModel/Model conflict is `UNRESOLVED`.
+- **instanceType** — the cloud provider is part of the identity. The same instance name under two providers is never merged, and a missing provider produces an ambiguous deterministic match that requires SME confirmation. Generation and size tokens (`m7a.4xlarge` vs `m7a.8xlarge`) are protected.
+- **ServerOEM** — the manufacturer is part of the identity. `Dell PowerEdge R760` and `HPE PowerEdge R760` stay separate even though the model is identical, and a composite `Manufacturer Model` value can match its equivalent reference row. `Models not publicly listed` is a scoped placeholder.
+- **OS** — the distribution and the exact version token form the identity. `RHEL 9.6 != RHEL 9.5`, `RHEL 8.10 != RHEL 8.1`, and `Ubuntu` values are never compared with `RHEL` values. Versions are never fuzzy-equivalent; unknown distributions remain `UNRESOLVED`.
+
+Each analysis run matches against exactly one category and one reference set; the report summary still groups counts by category so multi-upload reviews stay comparable.
 
 Deterministic normalization trims whitespace, collapses repeated spaces, case-folds for comparison, and treats dashes/underscores as safe separators. Model numbers, SKU suffixes, and version tokens are never removed, so `AMD EPYC_9654` may normalize to the same reference as `AMD EPYC 9654`, while `EPYC 9654` and `EPYC 9654P` remain distinct products.
 
@@ -795,13 +837,14 @@ Classifications:
 | `POSSIBLE_ALIAS` | RapidFuzz suggests a reference candidate; provisional and requires SME review. |
 | `POSSIBLE_NEW_ENTRY` | No compatible candidate exists; provisional and requires official research and SME review. |
 | `JUNK_OR_PLACEHOLDER` | Matched a deterministic, versioned, field-scoped junk rule (`N/A`, `NA`, `Unknown`, `Null`, `To Be Filled By O.E.M.`, `Default string`, or empty). |
-| `UNRESOLVED` | Conflicting candidates, tied fuzzy results, an unsupported category, or insufficient information. |
+| `UNRESOLVED` | Conflicting candidates or composite identities, tied fuzzy results, insufficient identity context, an unsupported category, or an unrecognized OS distribution. |
+| `NO_REFERENCE_DATA` | No usable reference workbook exists for the category, so the value was not compared and is not a new entry. |
 
-Junk rules use exact, case-insensitive, whitespace-collapsed matching (no substring matching) and are versioned (`JUNK_RULES_VERSION`, currently `1`). Fuzzy similarity never establishes correctness: at most three candidates are returned with similarity/ranking scores, workbook/sheet, explanation, and identifier-mismatch warnings. Candidates whose SKU/model identifiers differ (for example `9654` vs `9654P`) are excluded from alias suggestions and surfaced only as warnings; no aliases are created automatically.
+Junk rules use exact, case-insensitive, whitespace-collapsed matching (no substring matching) and are versioned (`JUNK_RULES_VERSION`, currently `2`). The OEM placeholder `Models not publicly listed` is scoped to `ServerOEM`/server-model fields. Fuzzy similarity never establishes correctness: at most three candidates are returned with similarity/ranking scores, workbook/sheet, explanation, and identifier-mismatch warnings. Candidates whose SKU/model/instance/version identifiers differ (for example `9654` vs `9654P`, or `m7a.4xlarge` vs `m7a.8xlarge`) are excluded from alias suggestions and surfaced only as warnings; no aliases are created automatically.
 
 Frequency defaults to 1 and is marked assumed when absent. Duplicate raw values aggregate frequencies and keep the original row references. Frequency is used only to prioritize work, never as evidence of correctness.
 
-Discovery jobs are stored in `masterlist_automation_poc.masterlist_discovery_jobs` with input type `ANALYST_EXPORT`, format, category/field, input summary, classification counts, total affected frequency, report reference, timestamps, status, and results. The only database access is through the existing local-loopback MongoDB guard. The configured workbook, `uploaded_entries`, proposals, decisions, snapshots, exports, and EPWD databases are not modified.
+Discovery jobs are stored in `masterlist_automation_poc.masterlist_discovery_jobs` with input type `ANALYST_EXPORT`, format, category/field, input summary, classification counts, category-wise counts, total affected frequency, report reference, timestamps, status, and results. Each job also records the category-registry version and per-category matching settings, plus per-category reference status, approval status, source files, and extraction issues. The only database access is through the existing local-loopback MongoDB guard. The reference workbooks, `uploaded_entries`, proposals, decisions, snapshots, exports, and EPWD databases are not modified.
 
 Example upload response:
 
@@ -822,17 +865,34 @@ Example upload response:
   "classification_counts": {
     "EXACT_MATCH": 1,
     "NORMALIZED_MATCH": 1,
-    "POSSIBLE_ALIAS": 1,
-    "POSSIBLE_NEW_ENTRY": 0,
-    "JUNK_OR_PLACEHOLDER": 0,
-    "UNRESOLVED": 0
+    "POSSIBLE_ALIAS": 1
+  },
+  "category_summary": {
+    "CPUModel": {
+      "EXACT_MATCH": 1,
+      "NORMALIZED_MATCH": 1,
+      "POSSIBLE_ALIAS": 1,
+      "POSSIBLE_NEW_ENTRY": 0,
+      "JUNK_OR_PLACEHOLDER": 0,
+      "UNRESOLVED": 0,
+      "NO_REFERENCE_DATA": 0
+    }
   },
   "total_affected_frequency": 12,
+  "category_registry_version": "1",
+  "reference_status": "available",
   "reference": {
-    "source": "configured_masterlist_workbook",
+    "source": "configured_masterlist_reference",
     "workbook": "MasterList_v3.xlsx",
+    "source_files": ["MasterList_v3.xlsx"],
+    "status": "available",
     "approval_status": "approval_not_verified",
-    "candidate_count": 120
+    "candidate_count": 120,
+    "alias_count": 0,
+    "categories": {
+      "CPUModel": {"status": "available", "approval_status": "approval_not_verified"}
+    },
+    "registry_version": "1"
   },
   "report_reference": "discovery_report:0c3b0d0c-...",
   "report_download_url": "/masterlist/discovery/0c3b0d0c-.../download"
@@ -843,9 +903,9 @@ Example upload response:
 
 The report has exactly three sheets:
 
-1. **Summary** — discovery metadata, reference workbook/approval status, input totals, one count per classification, and total affected record frequency.
-2. **Discovery Results** — field name, original value, frequency, normalized value, classification, suggested canonical value, top candidate scores, identifier mismatch warning, reason, reference source, requires official research, and requires SME review.
-3. **Unmatched Priorities** — unmatched value, frequency, candidate category, suggested next action, and classification, sorted by descending frequency.
+1. **Summary** — discovery metadata, category registry version, reference source/status/files and per-category approval status, input totals, one count per classification, category-wise discovery counts, and total affected record frequency.
+2. **Discovery Results** — MasterList category, field name, original value, frequency, normalized value, match classification, suggested canonical value, candidate references, similarity scores, identifier-mismatch warnings, context used, reference source, reference approval status, requires official research, requires SME review, and reason.
+3. **Unmatched Priorities** — unmatched value, frequency, candidate category, suggested next action, classification, and MasterList category, sorted by descending frequency.
 
 The uploaded file is parsed in memory and is not modified. Task 8B (official-source discovery for provisional new entries) is not implemented.
 
@@ -878,7 +938,7 @@ Run the full suite from the repository root:
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, verification readiness breakdown classification (allowlisted AMD CPU rows, CPU rows without URLs, OS rows, non-allowlisted domains, allowlisted domains without extractors, already processed entries, registry/allowlist-driven behavior, sum invariants, and deprecated compatibility fields), official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure and decision-insert rollback, original-value preservation, approved-only XLSX/JSON export, pending/rejected/needs-changes filtering, multiple approved fields per entry, conflict detection (conflicting values, duplicate approvals, missing entries, original-value mismatch, missing/invalid decisions, version mismatch, unsupported/ambiguous paths, overlapping updates, incomplete sheet metadata), nested JSON updates, multi-sheet export from metadata, audit completeness, export history and decision-set identity, idempotent retries, download API errors and path-traversal protection, integrity hash checks, unsupported formats, database write isolation, Excel formula injection prevention, export content hashing, Task 8A discovery (XLSX/JSON Format A, single-column Format B, missing category, exact and normalized matches, similar-SKU rejection, provisional aliases/new entries, versioned junk rules, unresolved conflicts, frequency aggregation/defaults/validation, candidate ranking, report generation/download and headers, summary accuracy, read-only reference hashing, MongoDB write isolation, and existing API regressions), synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by automated tests. The Task 5 grouped-approval fallback was additionally checked against a disposable local standalone MongoDB database (successful group approval, simulated second-decision insert failure rollback, and retry); that disposable database was removed after the check and existing local databases were left untouched.
+The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, verification readiness breakdown classification (allowlisted AMD CPU rows, CPU rows without URLs, OS rows, non-allowlisted domains, allowlisted domains without extractors, already processed entries, registry/allowlist-driven behavior, sum invariants, and deprecated compatibility fields), official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure and decision-insert rollback, original-value preservation, approved-only XLSX/JSON export, pending/rejected/needs-changes filtering, multiple approved fields per entry, conflict detection (conflicting values, duplicate approvals, missing entries, original-value mismatch, missing/invalid decisions, version mismatch, unsupported/ambiguous paths, overlapping updates, incomplete sheet metadata), nested JSON updates, multi-sheet export from metadata, audit completeness, export history and decision-set identity, idempotent retries, download API errors and path-traversal protection, integrity hash checks, unsupported formats, database write isolation, Excel formula injection prevention, export content hashing, Task 8A discovery (XLSX/JSON Format A, single-column Format B, missing category, exact and normalized matches, similar-SKU rejection, provisional aliases/new entries, versioned junk rules, unresolved conflicts, frequency aggregation/defaults/validation, candidate ranking, report generation/download and headers, summary accuracy, read-only reference hashing, MongoDB write isolation, and existing API regressions), Task 8A.1 multi-category matching (CPU exact/suffix/manufacturer conflicts and CPUModel-vs-Model cross-checks, cloud composite identity/provider isolation/size protection/approved alias, OEM composite identity/manufacturer isolation/placeholder/possible alias, OS exact/version/distribution protection, missing context, missing reference data reported as `NO_REFERENCE_DATA`, identity-aware frequency aggregation, the 16-column report and category-wise summary, original-value preservation, configurable per-category reference files, the labelled synthetic exports under `tests/fixtures/synthetic_analyst_exports/`, MongoDB write isolation, and existing API regressions), synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by automated tests. The Task 5 grouped-approval fallback was additionally checked against a disposable local standalone MongoDB database (successful group approval, simulated second-decision insert failure rollback, and retry); that disposable database was removed after the check and existing local databases were left untouched.
 
 Frontend tests are run from `frontend/`:
 
@@ -911,4 +971,5 @@ The Vitest + Testing Library suite uses mocked API responses and makes no live b
 - Reviewer identity is kept only in browser memory for the session and sent as an unauthenticated request-supplied `reviewer_id`; reloading clears it. Uploaded MasterList contents are never persisted to `localStorage` or `sessionStorage`, and no credentials or AI keys are bundled in the frontend.
 - Frontend downloads use a short-lived browser blob URL for the generated export file; authoritative artifacts and hashes remain on the backend. The UI does not implement proposal revision reopening (the `needs_changes` → `pending` HTTP endpoint is still absent) or any production MongoDB update.
 - Dashboard metrics are derived only from completed real API responses. If the batch list exceeds 500 entries or a needed request fails, unavailable metrics show "Not available" instead of being fabricated; the dashboard does not display partial guessed totals. The metrics API retains the legacy `pending_verification` field as deprecated for backward compatibility; the UI uses the per-entry `verifiable_pending` and `not_verifiable` breakdown instead.
-- Task 8A discovery is a backend-only triage workflow. It performs no official website research and no AI/LLM reasoning; `POSSIBLE_ALIAS`, `POSSIBLE_NEW_ENTRY`, and `UNRESOLVED` are provisional and require SME review. Only `CPUModel` has reference matching; other accepted categories are marked `UNRESOLVED`. Discovery jobs and results are stored only in `masterlist_automation_poc.masterlist_discovery_jobs` with no retention/cleanup job, and there is no React UI for Task 8A.
+- Task 8A discovery is a backend-only triage workflow. It performs no official website research and no AI/LLM reasoning; `POSSIBLE_ALIAS`, `POSSIBLE_NEW_ENTRY`, and `UNRESOLVED` are provisional and require SME review. `GPU` has no reliable reference dataset yet, so GPU values are accepted and reported as `UNRESOLVED`. Discovery jobs and results are stored only in `masterlist_automation_poc.masterlist_discovery_jobs` with no retention/cleanup job, and there is no React UI for Task 8A or 8A.1.
+- Task 8A.1 reference data is only as complete as the configured workbooks. The default per-category paths are not tracked in Git, so without `MASTERLIST_REFERENCE_FILES` or a combined `MASTERLIST_PATH` workbook the affected categories report `NO_REFERENCE_DATA` rather than guessing. Reference workbooks carry no approval metadata, so every reference is reported as `approval_not_verified` even when it is configured per category. Approved aliases exist only when the workbook provides an alias sheet or `MASTERLIST_MANUFACTURER_ALIASES` is set; otherwise near matches remain `POSSIBLE_ALIAS`.

@@ -10,6 +10,8 @@ class Settings(BaseModel):
     mongodb_source_database: str = "compute_benchmark_dw_synthetic"
     mongodb_hygiene_database: str = "compute_benchmark_hygiene_synthetic"
     masterlist_path: str = "sample_data/MasterList_v3.xlsx"
+    masterlist_reference_files: str = ""
+    masterlist_manufacturer_aliases: str = ""
     mongodb_server_selection_timeout_ms: int = Field(default=5000, gt=0)
     official_source_domains: str = (
         "amd.com,intel.com,dell.com,aws.amazon.com,"
@@ -40,6 +42,12 @@ def get_settings() -> Settings:
         ),
         masterlist_path=os.getenv(
             "MASTERLIST_PATH", "sample_data/MasterList_v3.xlsx"
+        ),
+        masterlist_reference_files=os.getenv(
+            "MASTERLIST_REFERENCE_FILES", ""
+        ),
+        masterlist_manufacturer_aliases=os.getenv(
+            "MASTERLIST_MANUFACTURER_ALIASES", ""
         ),
         mongodb_server_selection_timeout_ms=int(
             os.getenv("MONGODB_SERVER_SELECTION_TIMEOUT_MS", "5000")

@@ -1,0 +1,42 @@
+{
+  "category": "ServerOEM",
+  "field_name": "ServerOEM",
+  "synthetic": true,
+  "description": "Synthetic Task 8A.1 analyst export for ServerOEM. Values are illustrative only; this file is not approved MasterList data and is never used as a reference source.",
+  "rows": [
+    {
+      "field_name": "ServerOEM",
+      "raw_value": "PowerEdge R760",
+      "frequency": 25,
+      "Manufacturer": "Dell"
+    },
+    {
+      "field_name": "ServerOEM",
+      "raw_value": "Dell PowerEdge R760",
+      "frequency": 10,
+      "Manufacturer": "Dell"
+    },
+    {
+      "field_name": "ServerOEM",
+      "raw_value": "PowerEdge R760",
+      "frequency": 5,
+      "Manufacturer": "HPE"
+    },
+    {
+      "field_name": "ServerOEM",
+      "raw_value": "PowerEdge R760",
+      "frequency": 4
+    },
+    {
+      "field_name": "ServerOEM",
+      "raw_value": "Models not publicly listed",
+      "frequency": 1
+    },
+    {
+      "field_name": "ServerOEM",
+      "raw_value": "Power Edge R760",
+      "frequency": 6,
+      "Manufacturer": "Dell"
+    }
+  ]
+}

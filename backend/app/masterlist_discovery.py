@@ -1,11 +1,11 @@
-"""Analyst export discovery and triage against the configured MasterList (Task 8A).
+"""Analyst export discovery and triage against the MasterList references (Task 8A.1).
 
-This module is strictly read-only with respect to the configured MasterList
+This module is strictly read-only with respect to every configured reference
 workbook and every existing MasterList collection. It parses an analyst-exported
-distinct-value file (XLSX or JSON), normalizes values deterministically, compares
-them with the configured reference workbook, and produces provisional
-classifications for SME triage. No official website research, AI, or LLM calls
-are made here.
+distinct-value file (XLSX or JSON), resolves category-specific context columns,
+compares values with the configured reference data through the versioned
+category registry, and produces provisional classifications for SME triage. No
+official website research, AI, or LLM calls are made here.
 """
 
 from __future__ import annotations
@@ -21,19 +21,39 @@ from typing import Any
 from uuid import uuid4
 from xml.etree import ElementTree
 
-from rapidfuzz import fuzz
-
 from .config import Settings
-from .discovery_rules import JUNK_RULES_VERSION, match_junk_rule
-from .hygiene.masterlist import MasterListReference, load_masterlist
-from .masterlist_analyzer import normalize_value
-from .masterlist_suggestions import (
-    MIN_SIMILARITY,
-    CandidateValue,
-    _candidate_values,
-    _identifiers_compatible,
-    rank_candidates,
+from .discovery_matching import MatchOutcome, match_group
+from .discovery_reference import (
+    APPROVAL_NOT_VERIFIED,
+    REFERENCE_STATUS_MISSING,
+    ReferenceBundle,
+    load_reference_bundle,
+    resolve_reference_path,
 )
+from .discovery_registry import (
+    CATEGORY_REGISTRY_VERSION,
+    CategorySpec,
+    canonical_category,
+    category_spec,
+    context_used,
+    implemented_categories,
+    registry_document,
+    resolve_context,
+    supported_categories,
+)
+from .discovery_rules import (
+    CLASSIFICATIONS,
+    EXACT_MATCH,
+    JUNK_OR_PLACEHOLDER,
+    JUNK_RULES_VERSION,
+    NORMALIZED_MATCH,
+    NO_REFERENCE_DATA,
+    POSSIBLE_ALIAS,
+    POSSIBLE_NEW_ENTRY,
+    UNRESOLVED,
+    match_junk_rule,
+)
+from .masterlist_analyzer import normalize_value
 from .masterlist_uploads import (
     MAX_UPLOAD_BYTES,
     UPLOAD_BATCH_DATABASE,
@@ -52,52 +72,37 @@ MAX_DISCOVERY_ROWS = 5000
 MAX_RAW_VALUE_LENGTH = 2048
 MAX_FIELD_NAME_LENGTH = 200
 MAX_CONTEXT_LENGTH = 2048
+MAX_CONTEXT_FIELDS = 16
 MAX_VALIDATION_ERRORS = 1000
 MAX_CANDIDATES = 3
 
-EXACT_MATCH = "EXACT_MATCH"
-NORMALIZED_MATCH = "NORMALIZED_MATCH"
-POSSIBLE_ALIAS = "POSSIBLE_ALIAS"
-POSSIBLE_NEW_ENTRY = "POSSIBLE_NEW_ENTRY"
-JUNK_OR_PLACEHOLDER = "JUNK_OR_PLACEHOLDER"
-UNRESOLVED = "UNRESOLVED"
+SUPPORTED_CATEGORIES = supported_categories()
+IMPLEMENTED_CATEGORIES = implemented_categories()
 
-CLASSIFICATIONS = (
-    EXACT_MATCH,
-    NORMALIZED_MATCH,
-    POSSIBLE_ALIAS,
-    POSSIBLE_NEW_ENTRY,
-    JUNK_OR_PLACEHOLDER,
-    UNRESOLVED,
-)
-
-SUPPORTED_CATEGORIES = ("CPUModel", "instanceType", "ServerOEM", "GPU", "OS")
-# Only CPUModel matching is implemented in Task 8A. The remaining categories are
-# accepted and stored so future tasks can add matching without a parser change.
-IMPLEMENTED_CATEGORIES = ("CPUModel",)
-
-_REFERENCE_SELECTORS = {
-    "CPUModel": "cpu_models",
-    "instanceType": "instance_types",
-    "ServerOEM": "server_manufacturers",
-}
-
-_CATEGORY_ALIASES = {
-    "cpumodel": "CPUModel",
-    "cpu": "CPUModel",
-    "processor": "CPUModel",
-    "processors": "CPUModel",
-    "instancetype": "instanceType",
-    "cloudinstance": "instanceType",
-    "instance": "instanceType",
-    "serveroem": "ServerOEM",
-    "server": "ServerOEM",
-    "oem": "ServerOEM",
-    "gpu": "GPU",
-    "gpumodel": "GPU",
-    "os": "OS",
-    "operatingsystem": "OS",
-}
+__all__ = [
+    "CLASSIFICATIONS",
+    "DISCOVERY_DATABASE",
+    "DISCOVERY_JOB_COLLECTION",
+    "EXACT_MATCH",
+    "IMPLEMENTED_CATEGORIES",
+    "JUNK_OR_PLACEHOLDER",
+    "NORMALIZED_MATCH",
+    "NO_REFERENCE_DATA",
+    "POSSIBLE_ALIAS",
+    "POSSIBLE_NEW_ENTRY",
+    "SUPPORTED_CATEGORIES",
+    "UNRESOLVED",
+    "DiscoveryError",
+    "DiscoveryInputRow",
+    "ParsedDiscoveryExport",
+    "analyze_discovery_export",
+    "build_discovery_job",
+    "canonical_category",
+    "ensure_discovery_indexes",
+    "parse_discovery_upload",
+    "public_discovery",
+    "resolve_masterlist_path",
+]
 
 _COLUMN_ALIASES = {
     "raw_value": ("rawvalue", "value", "distinctvalue", "distinctvalues"),
@@ -115,11 +120,17 @@ _SINGLE_COLUMN_HEADERS = {
     "model",
     "instancetype",
     "serveroem",
+    "servermodel",
     "gpu",
     "os",
+    "operatingsystem",
 }
 
+_CORE_COLUMN_KEYS = frozenset(_COLUMN_ALIASES)
 _JSON_ROW_ALIASES = _COLUMN_ALIASES
+_JSON_CORE_KEYS = frozenset(
+    alias for aliases in _COLUMN_ALIASES.values() for alias in aliases
+)
 
 
 class DiscoveryError(Exception):
@@ -159,13 +170,9 @@ def _utc_iso() -> str:
     )
 
 
-def canonical_category(value: Any) -> str | None:
-    if not isinstance(value, str):
-        return None
-    return _CATEGORY_ALIASES.get(normalize_header(value))
-
-
 def resolve_masterlist_path(configured_path: str | Path) -> Path:
+    """Resolve a configured workbook path relative to the project root."""
+
     path = Path(configured_path)
     return path if path.is_absolute() else PROJECT_ROOT / path
 
@@ -251,6 +258,41 @@ def _parse_frequency(
     return number, False, None
 
 
+@dataclass
+class DiscoveryInputRow:
+    row_number: int
+    field_name: str
+    raw_value: str
+    frequency: int
+    frequency_assumed: bool
+    context: dict[str, str] = field(default_factory=dict)
+
+
+def _context_fields(
+    extra_context: dict[str, Any] | None,
+    context_value: Any,
+) -> dict[str, str]:
+    """Collect category context columns without dropping the original names."""
+
+    fields: dict[str, str] = {}
+    dict_context = context_value if isinstance(context_value, dict) else {}
+    for source in (extra_context or {}, dict_context):
+        for key, value in source.items():
+            if len(fields) >= MAX_CONTEXT_FIELDS:
+                break
+            if isinstance(value, (dict, list, tuple)):
+                continue
+            text = _clean_text(value)
+            if not text:
+                continue
+            fields.setdefault(str(key).strip(), text[:MAX_CONTEXT_LENGTH])
+    if isinstance(context_value, str):
+        text = _clean_text(context_value)
+        if text and len(fields) < MAX_CONTEXT_FIELDS:
+            fields.setdefault("context", text[:MAX_CONTEXT_LENGTH])
+    return fields
+
+
 def _append_row(
     parsed: ParsedDiscoveryExport,
     *,
@@ -260,6 +302,7 @@ def _append_row(
     field_value: Any,
     context_value: Any,
     default_field_name: str | None,
+    extra_context: dict[str, Any] | None = None,
 ) -> None:
     field_name = _clean_text(field_value) or default_field_name
     if not field_name:
@@ -279,9 +322,6 @@ def _append_row(
     if frequency_error or frequency is None:
         _row_error(parsed, row_number, frequency_error or "invalid_frequency")
         return
-    context = _clean_text(context_value)
-    if context is not None:
-        context = context[:MAX_CONTEXT_LENGTH]
     parsed.rows.append(
         DiscoveryInputRow(
             row_number=row_number,
@@ -289,7 +329,7 @@ def _append_row(
             raw_value=raw_text,
             frequency=frequency,
             frequency_assumed=assumed,
-            context=context,
+            context=_context_fields(extra_context, context_value),
         )
     )
 
@@ -371,6 +411,12 @@ def _parse_xlsx(
         _add_error(parsed, "missing_raw_value_column")
         return
     parsed.input_format = "format_a"
+    context_headers = [
+        (index, str(cell).strip())
+        for index, cell in enumerate(rows[0])
+        if str(cell).strip()
+        and normalize_header(str(cell)) not in _CORE_COLUMN_KEYS
+    ]
     for row_number, row in enumerate(rows[1:], start=2):
         if not any(str(cell).strip() for cell in row):
             continue
@@ -382,6 +428,10 @@ def _parse_xlsx(
             field_value=_cell(row, indexes.get("field_name")),
             context_value=_cell(row, indexes.get("context")),
             default_field_name=requested_field_name,
+            extra_context={
+                header_text: _cell(row, index)
+                for index, header_text in context_headers
+            },
         )
 
 
@@ -535,6 +585,12 @@ def _append_json_objects(
             field_value=pick("field_name"),
             context_value=pick("context"),
             default_field_name=default_field_name,
+            extra_context={
+                str(key): value
+                for key, value in item.items()
+                if isinstance(key, str)
+                and normalize_header(key) not in _JSON_CORE_KEYS
+            },
         )
 
 
@@ -602,10 +658,26 @@ def parse_discovery_upload(
 
 def _aggregate_rows(
     rows: list[DiscoveryInputRow],
+    spec: CategorySpec,
 ) -> list[dict[str, Any]]:
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    """Aggregate identical values that share the same identity context.
+
+    Rows that differ only in a composite-identity discriminator (manufacturer,
+    cloud provider, OS version) must never be merged, so the identity context is
+    part of the aggregation key.
+    """
+
+    groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in rows:
-        key = (row.field_name.casefold(), row.raw_value)
+        roles = resolve_context(spec, row.context) if row.context else {}
+        identity_key = tuple(
+            sorted(
+                (role, normalize_value(roles[role]))
+                for role in spec.context_key_roles
+                if roles.get(role)
+            )
+        )
+        key = (row.field_name.casefold(), row.raw_value, identity_key)
         group = groups.get(key)
         if group is None:
             group = {
@@ -613,6 +685,7 @@ def _aggregate_rows(
                 "raw_value": row.raw_value,
                 "frequency": 0,
                 "frequency_assumed": True,
+                "context": dict(row.context),
                 "input_references": [],
             }
             groups[key] = group
@@ -630,102 +703,50 @@ def _aggregate_rows(
     return list(groups.values())
 
 
-def _reference_candidates(
-    reference: MasterListReference,
-    category: str,
-) -> list[CandidateValue]:
-    selector = _REFERENCE_SELECTORS.get(category)
-    if selector is None or category not in IMPLEMENTED_CATEGORIES:
-        return []
-    return _candidate_values(reference, selector)
-
-
-def _deterministic_candidate(
-    value: str,
-    sheet: str,
-    workbook_name: str,
-    explanation: str,
-) -> dict[str, Any]:
-    return {
-        "candidate_reference_value": value,
-        "similarity_score": 100.0,
-        "ranking_score": 100.0,
-        "match_explanation": explanation,
-        "source_sheet": sheet,
-        "source_workbook": workbook_name,
-        "metadata_status": "unavailable",
-        "metadata_mismatches": [],
-    }
-
-
-def _identifier_warnings(
-    raw_value: str,
-    candidates: list[CandidateValue],
-    workbook_name: str,
-) -> list[dict[str, Any]]:
-    warnings: list[dict[str, Any]] = []
-    for candidate in candidates:
-        if _identifiers_compatible(raw_value, candidate.value):
-            continue
-        similarity = float(
-            fuzz.ratio(
-                normalize_value(raw_value),
-                normalize_value(candidate.value),
-            )
-        )
-        if similarity < MIN_SIMILARITY:
-            continue
-        warnings.append(
-            {
-                "candidate": candidate.value,
-                "similarity_score": round(similarity, 2),
-                "reason": (
-                    "Distinct CPU SKU/model identifier; excluded from "
-                    "equivalence suggestions."
-                ),
-                "source_sheet": candidate.source_sheet,
-                "source_workbook": workbook_name,
-            }
-        )
-    warnings.sort(
-        key=lambda warning: (
-            -warning["similarity_score"],
-            warning["candidate"].casefold(),
-        )
-    )
-    return warnings[:MAX_CANDIDATES]
-
-
 def _result(
     group: dict[str, Any],
-    classification: str,
+    outcome: MatchOutcome,
     *,
+    category: str,
     normalized_value: str,
-    reason: str,
-    suggested_canonical: str | None = None,
-    top_candidates: list[dict[str, Any]] | None = None,
-    identifier_warnings: list[dict[str, Any]] | None = None,
-    reference_sheet: str | None = None,
-    workbook_name: str | None = None,
+    context: list[dict[str, str]],
+    reference_approval_status: str,
+    reference_status: str,
     junk_rule: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    """Render a matching outcome into the stored, reportable result row."""
+
+    classification = outcome.classification
+    requires_official_research = (
+        outcome.requires_official_research
+        if outcome.requires_official_research is not None
+        else classification in {POSSIBLE_NEW_ENTRY, UNRESOLVED}
+    )
+    requires_sme_review = (
+        outcome.requires_sme_review
+        if outcome.requires_sme_review is not None
+        else classification in {POSSIBLE_ALIAS, POSSIBLE_NEW_ENTRY, UNRESOLVED}
+    )
     return {
+        "category": category,
         "field_name": group["field_name"],
         "original_value": group["raw_value"],
         "frequency": group["frequency"],
         "frequency_assumed": group["frequency_assumed"],
         "normalized_value": normalized_value,
         "classification": classification,
-        "suggested_canonical_value": suggested_canonical,
-        "top_candidates": top_candidates or [],
-        "identifier_mismatch_warnings": identifier_warnings or [],
-        "reason": reason,
-        "reference_source": workbook_name if suggested_canonical else None,
-        "reference_sheet": reference_sheet,
-        "requires_official_research": classification
-        in {POSSIBLE_NEW_ENTRY, UNRESOLVED},
-        "requires_sme_review": classification
-        in {POSSIBLE_ALIAS, POSSIBLE_NEW_ENTRY, UNRESOLVED},
+        "suggested_canonical_value": outcome.suggested,
+        "top_candidates": outcome.top_candidates,
+        "identifier_mismatch_warnings": outcome.warnings,
+        "reason": outcome.reason,
+        "context_used": context,
+        "reference_source": outcome.reference_source if outcome.suggested else None,
+        "reference_sheet": outcome.reference_sheet,
+        "reference_approval_status": reference_approval_status,
+        "reference_status": reference_status,
+        "identity_ambiguous": outcome.identity_ambiguous,
+        "requires_official_research": requires_official_research,
+        "requires_sme_review": requires_sme_review,
         "junk_rule": junk_rule,
         "input_references": group["input_references"],
     }
@@ -735,203 +756,85 @@ def _classify_group(
     group: dict[str, Any],
     *,
     category: str,
-    candidates: list[CandidateValue],
-    exact_map: dict[str, CandidateValue],
-    normalized_map: dict[str, dict[str, str]],
-    workbook_name: str,
+    spec: CategorySpec,
+    bundle: ReferenceBundle,
 ) -> dict[str, Any]:
-    raw_value = group["raw_value"]
-    trimmed = raw_value.strip()
+    """Classify one aggregated value through the registry's matching strategy."""
+
+    trimmed = group["raw_value"].strip()
     normalized = normalize_value(trimmed)
+    reference = bundle.get(category)
+    approval_status = (
+        reference.approval_status if reference else APPROVAL_NOT_VERIFIED
+    )
+    reference_status = reference.status if reference else REFERENCE_STATUS_MISSING
+    context = context_used(spec, group.get("context") or {})
 
     junk_rule = match_junk_rule(trimmed, category, group["field_name"])
     if junk_rule is not None:
-        return _result(
-            group,
-            JUNK_OR_PLACEHOLDER,
-            normalized_value=normalized,
+        outcome = MatchOutcome(
+            classification=JUNK_OR_PLACEHOLDER,
             reason=(
                 f"Matched junk/placeholder rule '{junk_rule['rule_id']}' "
                 f"(rules version {junk_rule['version']}): "
                 f"{junk_rule['description']}."
             ),
-            junk_rule=junk_rule,
         )
-
-    if category not in IMPLEMENTED_CATEGORIES:
-        return _result(
-            group,
-            UNRESOLVED,
-            normalized_value=normalized,
+    elif not spec.implemented:
+        outcome = MatchOutcome(
+            classification=UNRESOLVED,
             reason=(
                 f"Category '{category}' is accepted for future discovery, but "
                 "vendor-specific matching is not implemented in Task 8A."
             ),
+            identity_ambiguous=True,
         )
+    else:
+        outcome = match_group(group, spec, bundle)
 
-    exact = exact_map.get(trimmed)
-    if exact is not None:
-        return _result(
-            group,
-            EXACT_MATCH,
-            normalized_value=normalized,
-            reason="Raw value exactly matches a configured MasterList reference.",
-            suggested_canonical=exact.value,
-            top_candidates=[
-                _deterministic_candidate(
-                    exact.value,
-                    exact.source_sheet,
-                    workbook_name,
-                    "Exact raw-value match in the configured MasterList.",
-                )
-            ],
-            reference_sheet=exact.source_sheet,
-            workbook_name=workbook_name,
-        )
-
-    normalized_matches = normalized_map.get(normalized)
-    if normalized_matches:
-        if len(normalized_matches) == 1:
-            value, sheet = next(iter(normalized_matches.items()))
-            return _result(
-                group,
-                NORMALIZED_MATCH,
-                normalized_value=normalized,
-                reason=(
-                    "Deterministic normalization produces a single unambiguous "
-                    "reference match."
-                ),
-                suggested_canonical=value,
-                top_candidates=[
-                    _deterministic_candidate(
-                        value,
-                        sheet,
-                        workbook_name,
-                        "Unambiguous normalization match in the configured MasterList.",
-                    )
-                ],
-                reference_sheet=sheet,
-                workbook_name=workbook_name,
-            )
-        conflicting = [
-            _deterministic_candidate(
-                value,
-                sheet,
-                workbook_name,
-                "Conflicting normalization match in the configured MasterList.",
-            )
-            for value, sheet in sorted(normalized_matches.items())
-        ]
-        return _result(
-            group,
-            UNRESOLVED,
-            normalized_value=normalized,
-            reason=(
-                "Multiple reference values share the same normalized form; "
-                "a human must disambiguate the canonical value."
-            ),
-            top_candidates=conflicting,
-            workbook_name=workbook_name,
-        )
-
-    ranked = rank_candidates(trimmed, candidates, top_n=MAX_CANDIDATES)
-    warnings = _identifier_warnings(trimmed, candidates, workbook_name)
-    if ranked:
-        for candidate in ranked:
-            candidate["source_workbook"] = workbook_name
-        if len(ranked) > 1:
-            first, second = ranked[0], ranked[1]
-            if (
-                first["ranking_score"] == second["ranking_score"]
-                and first["similarity_score"] == second["similarity_score"]
-                and first["candidate_reference_value"]
-                != second["candidate_reference_value"]
-            ):
-                return _result(
-                    group,
-                    UNRESOLVED,
-                    normalized_value=normalized,
-                    reason=(
-                        "Multiple reference candidates tie on fuzzy similarity; "
-                        "the suggestion is conflicting and requires human review."
-                    ),
-                    top_candidates=ranked,
-                    identifier_warnings=warnings,
-                    workbook_name=workbook_name,
-                )
-        top = ranked[0]
-        return _result(
-            group,
-            POSSIBLE_ALIAS,
-            normalized_value=normalized,
-            reason=(
-                "RapidFuzz suggests an existing reference candidate. This is a "
-                "provisional alias only; fuzzy similarity never establishes "
-                "correctness and requires SME verification."
-            ),
-            suggested_canonical=top["candidate_reference_value"],
-            top_candidates=ranked,
-            identifier_warnings=warnings,
-            reference_sheet=top["source_sheet"],
-            workbook_name=workbook_name,
-        )
-
-    reason = (
-        "No compatible reference candidate exists. This is a provisional new "
-        "entry and requires official research and SME review."
-    )
-    if warnings:
-        reason = (
-            "No compatible reference candidate exists. Similar reference values "
-            "were excluded because SKU/model identifiers differ; research the "
-            "official value before proposing a new entry."
-        )
     return _result(
         group,
-        POSSIBLE_NEW_ENTRY,
+        outcome,
+        category=category,
         normalized_value=normalized,
-        reason=reason,
-        identifier_warnings=warnings,
-        workbook_name=workbook_name,
+        context=context,
+        reference_approval_status=approval_status,
+        reference_status=reference_status,
+        junk_rule=junk_rule,
     )
 
 
 _CLASSIFICATION_ORDER = {name: index for index, name in enumerate(CLASSIFICATIONS)}
 
 
+def _category_summary(results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    summary: dict[str, dict[str, int]] = {}
+    for row in results:
+        category = row.get("category") or "unknown"
+        counts = summary.setdefault(category, {name: 0 for name in CLASSIFICATIONS})
+        counts[row["classification"]] += 1
+    return summary
+
+
 def analyze_discovery_export(
     parsed: ParsedDiscoveryExport,
-    reference: MasterListReference,
-    *,
-    workbook_name: str,
+    bundle: ReferenceBundle,
 ) -> dict[str, Any]:
+    """Classify a parsed analyst export against the configured reference data."""
+
     if parsed.category is None:
         raise DiscoveryError(422, "MasterList category is required.")
+    spec = category_spec(parsed.category)
+    if spec is None:
+        raise DiscoveryError(422, "Unsupported MasterList category.")
 
-    groups = _aggregate_rows(parsed.rows)
-    candidates = _reference_candidates(reference, parsed.category)
-    if parsed.category in IMPLEMENTED_CATEGORIES and not candidates:
-        raise DiscoveryError(
-            503,
-            "Configured MasterList workbook has no CPUModel reference values.",
-        )
-
-    exact_map: dict[str, CandidateValue] = {}
-    normalized_map: dict[str, dict[str, str]] = {}
-    for candidate in candidates:
-        exact_map.setdefault(candidate.value, candidate)
-        normalized_map.setdefault(
-            normalize_value(candidate.value), {}
-        )[candidate.value] = candidate.source_sheet
-
+    groups = _aggregate_rows(parsed.rows, spec)
     results = [
         _classify_group(
             group,
             category=parsed.category,
-            candidates=candidates,
-            exact_map=exact_map,
-            normalized_map=normalized_map,
-            workbook_name=workbook_name,
+            spec=spec,
+            bundle=bundle,
         )
         for group in groups
     ]
@@ -943,9 +846,11 @@ def analyze_discovery_export(
         )
     )
 
-    classification_counts = {name: 0 for name in CLASSIFICATIONS}
-    for row in results:
-        classification_counts[row["classification"]] += 1
+    classification_counts: dict[str, int] = {}
+    for name in CLASSIFICATIONS:
+        count = sum(1 for row in results if row["classification"] == name)
+        if count:
+            classification_counts[name] = count
 
     input_summary = {
         "total_input_rows": parsed.total_input_rows,
@@ -958,10 +863,30 @@ def analyze_discovery_export(
     return {
         "input_summary": input_summary,
         "classification_counts": classification_counts,
+        "category_summary": _category_summary(results),
         "total_affected_frequency": sum(
             row["frequency"] for row in results
         ),
         "results": results,
+    }
+
+
+def _registry_metadata() -> dict[str, Any]:
+    """Compact registry description stored with every discovery job."""
+
+    document = registry_document()
+    return {
+        "version": document["version"],
+        "categories": {
+            item["category"]: {
+                "implemented": item["implemented"],
+                "identity": item["identity"],
+                "matching_strategy": item["matching_strategy"],
+                "identifier_protection": item["identifier_protection"],
+                "junk_scopes": item["junk_scopes"],
+            }
+            for item in document["categories"]
+        },
     }
 
 
@@ -971,38 +896,14 @@ def build_discovery_job(
     *,
     filename: str,
     content_hash: str,
-    reference_loader: Any = load_masterlist,
+    bundle: ReferenceBundle | None = None,
 ) -> dict[str, Any]:
-    """Compare an analyst export with the configured MasterList and build a job."""
+    """Compare an analyst export with the configured references and build a job."""
 
-    workbook_path = resolve_masterlist_path(settings.masterlist_path)
-    if not workbook_path.is_file():
-        raise DiscoveryError(
-            503,
-            "Configured MasterList workbook is unavailable; discovery requires "
-            "the existing reference workbook.",
-        )
-    try:
-        reference = reference_loader(workbook_path)
-    except (
-        OSError,
-        ValueError,
-        zipfile.BadZipFile,
-        ElementTree.ParseError,
-        KeyError,
-        IndexError,
-        zlib.error,
-    ) as exc:
-        raise DiscoveryError(
-            503,
-            "Configured MasterList workbook could not be read.",
-        ) from exc
-
-    analysis = analyze_discovery_export(
-        parsed,
-        reference,
-        workbook_name=workbook_path.name,
-    )
+    bundle = bundle if bundle is not None else load_reference_bundle(settings)
+    analysis = analyze_discovery_export(parsed, bundle)
+    category_metadata = bundle.metadata(parsed.category)
+    source_files = list(category_metadata.get("source_files") or [])
     discovery_id = str(uuid4())
     created_at = _utc_iso()
     return {
@@ -1017,16 +918,25 @@ def build_discovery_job(
         "created_at": created_at,
         "completed_at": created_at,
         "junk_rules_version": JUNK_RULES_VERSION,
+        "category_registry": _registry_metadata(),
         "reference": {
-            "source": "configured_masterlist_workbook",
-            "workbook": workbook_path.name,
-            "approval_status": "approval_not_verified",
-            "candidate_count": len(
-                _reference_candidates(reference, parsed.category or "")
-            ),
+            "source": "configured_masterlist_reference",
+            "workbook": source_files[0] if source_files else None,
+            "source_files": source_files,
+            "status": category_metadata.get("status"),
+            "approval_status": category_metadata.get("approval_status"),
+            "candidate_count": category_metadata.get("candidate_count", 0),
+            "alias_count": category_metadata.get("alias_count", 0),
+            "issues": category_metadata.get("issues", []),
+            "categories": {
+                category: bundle.metadata(category)
+                for category in bundle.categories
+            },
+            "registry_version": bundle.registry_version,
         },
         "input_summary": analysis["input_summary"],
         "classification_counts": analysis["classification_counts"],
+        "category_summary": analysis["category_summary"],
         "total_affected_frequency": analysis["total_affected_frequency"],
         "report_reference": f"discovery_report:{discovery_id}",
         "results": analysis["results"],
@@ -1047,9 +957,14 @@ def public_discovery(job: dict[str, Any]) -> dict[str, Any]:
         "created_at": job.get("created_at"),
         "completed_at": job.get("completed_at"),
         "junk_rules_version": job.get("junk_rules_version"),
+        "category_registry_version": (
+            job.get("category_registry") or {}
+        ).get("version"),
         "reference": job.get("reference"),
+        "reference_status": (job.get("reference") or {}).get("status"),
         "input_summary": job.get("input_summary"),
         "classification_counts": job.get("classification_counts"),
+        "category_summary": job.get("category_summary"),
         "total_affected_frequency": job.get("total_affected_frequency"),
         "report_reference": job.get("report_reference"),
         "report_download_url": (

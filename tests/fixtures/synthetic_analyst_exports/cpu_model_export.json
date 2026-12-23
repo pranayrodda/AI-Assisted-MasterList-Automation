@@ -1,0 +1,55 @@
+{
+  "category": "CPUModel",
+  "field_name": "CPUModel",
+  "synthetic": true,
+  "description": "Synthetic Task 8A.1 analyst export for CPUModel. Values are illustrative only; this file is not approved MasterList data and is never used as a reference source.",
+  "rows": [
+    {
+      "field_name": "CPUModel",
+      "raw_value": "9654",
+      "frequency": 120,
+      "CPUManufacturer": "AMD",
+      "Family": "Genoa"
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "AMD EPYC_9654",
+      "frequency": 40,
+      "CPUManufacturer": "AMD"
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "AMD EPCY 9654",
+      "frequency": 12,
+      "CPUManufacturer": "AMD"
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "9654P",
+      "frequency": 30,
+      "CPUManufacturer": "AMD"
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "9655",
+      "frequency": 8,
+      "CPUManufacturer": "AMD"
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "9754",
+      "frequency": 6,
+      "CPUManufacturer": "Intel"
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "N/A",
+      "frequency": 5
+    },
+    {
+      "field_name": "CPUModel",
+      "raw_value": "6980P",
+      "frequency": 4
+    }
+  ]
+}

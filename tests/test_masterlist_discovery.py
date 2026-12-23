@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.config import Settings
-from backend.app.discovery_rules import JunkRule, match_junk_rule
+from backend.app.discovery_rules import JUNK_RULES_VERSION, JunkRule, match_junk_rule
 from backend.app.main import app
 from backend.app.masterlist_discovery import (
     DISCOVERY_DATABASE,
@@ -486,7 +486,7 @@ def test_junk_values_use_versioned_deterministic_rules(discovery_env) -> None:
     job = _job(mongo_client)
     assert job["classification_counts"]["JUNK_OR_PLACEHOLDER"] == 5
     for row in job["results"]:
-        assert row["junk_rule"]["version"] == "1"
+        assert row["junk_rule"]["version"] == JUNK_RULES_VERSION
         assert row["requires_official_research"] is False
         assert row["requires_sme_review"] is False
 
@@ -504,7 +504,7 @@ def test_junk_rules_are_field_scoped_and_exact() -> None:
         "  Synthetic   PLACEHOLDER ", "CPUModel", "CPUModel", rules
     ) == {
         "rule_id": "cpu_placeholder",
-        "version": "1",
+        "version": JUNK_RULES_VERSION,
         "description": "Synthetic placeholder",
     }
     assert match_junk_rule(
@@ -637,18 +637,22 @@ def test_xlsx_report_has_three_sheets(discovery_env) -> None:
     ]
     results = workbook["Discovery Results"]
     assert [cell.value for cell in results[1]] == [
+        "MasterList category",
         "Field name",
         "Original value",
         "Frequency",
         "Normalized value",
-        "Classification",
+        "Match classification",
         "Suggested canonical value",
-        "Top candidate scores",
+        "Candidate references",
+        "Similarity scores",
         "Identifier mismatch warning",
-        "Reason",
+        "Context used",
         "Reference source",
+        "Reference approval status",
         "Requires official research",
         "Requires SME review",
+        "Reason",
     ]
     priorities = workbook["Unmatched Priorities"]
     frequencies = [row[1] for row in priorities.iter_rows(min_row=2, values_only=True)]

@@ -12,7 +12,26 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-JUNK_RULES_VERSION = "1"
+JUNK_RULES_VERSION = "2"
+
+# Discovery classifications shared by matching, storage and reporting.
+EXACT_MATCH = "EXACT_MATCH"
+NORMALIZED_MATCH = "NORMALIZED_MATCH"
+POSSIBLE_ALIAS = "POSSIBLE_ALIAS"
+POSSIBLE_NEW_ENTRY = "POSSIBLE_NEW_ENTRY"
+JUNK_OR_PLACEHOLDER = "JUNK_OR_PLACEHOLDER"
+UNRESOLVED = "UNRESOLVED"
+NO_REFERENCE_DATA = "NO_REFERENCE_DATA"
+
+CLASSIFICATIONS = (
+    EXACT_MATCH,
+    NORMALIZED_MATCH,
+    POSSIBLE_ALIAS,
+    POSSIBLE_NEW_ENTRY,
+    JUNK_OR_PLACEHOLDER,
+    UNRESOLVED,
+    NO_REFERENCE_DATA,
+)
 
 
 def scope_key(value: str) -> str:
@@ -83,6 +102,12 @@ DEFAULT_JUNK_RULES: tuple[JunkRule, ...] = (
         ("*",),
         "default string",
         "Default BIOS/OEM string",
+    ),
+    JunkRule(
+        "oem_models_not_listed_placeholder",
+        ("ServerOEM", "ServerModel", "Model"),
+        "models not publicly listed",
+        "OEM placeholder for unlisted server models",
     ),
 )
 
