@@ -1,11 +1,17 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { makeBatch, makeEntry, makeEntryList, makeUploadResponse } from '../../test/fixtures';
+import {
+  makeBatch,
+  makeEntry,
+  makeEntryList,
+  makeUploadResponse,
+  makeVerificationBreakdown,
+} from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
 
 describe('BatchDetailsPage', () => {
-  it('renders batch metadata, verification summary, entries, and workflow actions', async () => {
+  it('renders batch metadata, verification breakdown, entries, and workflow actions', async () => {
     const user = userEvent.setup();
     mockFetch((url) => {
       if (url.pathname === '/masterlist/batches/batch-1') {
@@ -14,8 +20,20 @@ describe('BatchDetailsPage', () => {
             filename: 'cpu-list.xlsx',
             list_type: 'CPU',
             processing_status: 'completed',
-            total_entries: 1,
-            verification_status_summary: { pending: 1, verified: 1 },
+            total_entries: 3,
+            verification_status_summary: { pending: 3 },
+            verification_breakdown: makeVerificationBreakdown({
+              total_entries: 3,
+              verifiable_pending: 1,
+              verified_or_processed: 1,
+              not_verifiable: 1,
+              not_verifiable_reasons: {
+                no_source_url: 1,
+                unsupported_list_type: 0,
+                domain_not_allowlisted: 0,
+                no_extractor_for_source: 0,
+              },
+            }),
           }),
         );
       }
@@ -30,9 +48,14 @@ describe('BatchDetailsPage', () => {
     expect(await screen.findByRole('heading', { name: 'cpu-list.xlsx' })).toBeInTheDocument();
     expect(screen.getByText('Batch ID: batch-1')).toBeInTheDocument();
     expect(screen.getByText('Total entries')).toBeInTheDocument();
-    expect(screen.getByText('Verification status summary')).toBeInTheDocument();
+    expect(screen.queryByText('Verification status summary')).not.toBeInTheDocument();
+    expect(screen.getByText('Verification breakdown')).toBeInTheDocument();
+    expect(screen.getByText('Rows uploaded')).toBeInTheDocument();
+    expect(screen.getByText('Ready to verify')).toBeInTheDocument();
+    expect(screen.getByText('Verified or processed')).toBeInTheDocument();
+    expect(screen.getByText('Cannot be verified yet')).toBeInTheDocument();
+    expect(screen.getByText('No source URL')).toBeInTheDocument();
     expect(screen.getAllByText('Pending').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Verified').length).toBeGreaterThan(0);
 
     expect(screen.getAllByText('AMD EPYC 9654').length).toBeGreaterThan(0);
     expect(screen.getByText('product:')).toBeInTheDocument();
@@ -133,6 +156,51 @@ describe('BatchDetailsPage', () => {
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).includes('/entries?limit=20&offset=20')),
     ).toBe(true);
+  });
+
+  it('disables start verification and explains why when a batch has no verifiable rows', async () => {
+    mockFetch((url) => {
+      if (url.pathname === '/masterlist/batches/batch-os') {
+        return jsonResponse(
+          makeBatch({
+            batch_id: 'batch-os',
+            filename: 'OS_data.xlsx',
+            list_type: 'OS',
+            total_entries: 3,
+            verification_status_summary: { pending: 3 },
+            verification_breakdown: makeVerificationBreakdown({
+              total_entries: 3,
+              verifiable_pending: 0,
+              verified_or_processed: 0,
+              not_verifiable: 3,
+              not_verifiable_reasons: {
+                no_source_url: 0,
+                unsupported_list_type: 3,
+                domain_not_allowlisted: 0,
+                no_extractor_for_source: 0,
+              },
+            }),
+          }),
+        );
+      }
+      if (url.pathname === '/masterlist/batches/batch-os/entries') {
+        return jsonResponse(makeEntryList({ batch_id: 'batch-os', total: 0, entries: [] }));
+      }
+      throw new Error(`Unexpected request ${url.pathname}`);
+    });
+
+    renderApp('/batches/batch-os');
+
+    expect(await screen.findByRole('heading', { name: 'OS_data.xlsx' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start source verification' })).toBeDisabled();
+    expect(
+      screen.queryByRole('link', { name: 'Start source verification' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/No verifiable rows: this list type is stored only\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Unsupported list type')).toBeInTheDocument();
+    expect(screen.getByText('Verification breakdown')).toBeInTheDocument();
   });
 
   it('shows batch details API errors with retry', async () => {

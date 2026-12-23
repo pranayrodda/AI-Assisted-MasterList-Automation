@@ -6,6 +6,11 @@ import { LoadingSkeleton } from '../components/common/LoadingSkeleton';
 import { Notice, PageHeader } from '../components/common/PageHeader';
 import { Pagination } from '../components/common/Pagination';
 import { StatusBadge, statusTone } from '../components/common/StatusBadge';
+import {
+  VerificationBreakdownSummary,
+  hasVerifiableRows,
+  verificationUnavailableExplanation,
+} from '../components/common/VerificationBreakdown';
 import { errorMessage } from '../services/api';
 import { masterlistApi } from '../services/masterlistApi';
 import type { BatchDetail, EntryListResponse, UploadResponse, UploadedEntry } from '../types/masterlist';
@@ -89,7 +94,12 @@ export function BatchDetailsPage() {
     setSearchParams(next);
   };
 
-  const summaryEntries = Object.entries(batch?.verification_status_summary ?? {});
+  const breakdown = batch?.verification_breakdown;
+  const canStartVerification = hasVerifiableRows(breakdown);
+  const unavailableExplanation =
+    breakdown && !canStartVerification
+      ? verificationUnavailableExplanation(breakdown)
+      : null;
 
   return (
     <div>
@@ -102,12 +112,29 @@ export function BatchDetailsPage() {
             <Link to="/batches" className="btn">
               Back to batches
             </Link>
-            <Link to={`/batches/${batchId}/verify`} className="btn btn-primary">
-              Start source verification
-            </Link>
+            {canStartVerification ? (
+              <Link to={`/batches/${batchId}/verify`} className="btn btn-primary">
+                Start source verification
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled
+                title={unavailableExplanation ?? undefined}
+              >
+                Start source verification
+              </button>
+            )}
           </>
         }
       />
+
+      {unavailableExplanation ? (
+        <div className="mb-4">
+          <Notice tone="warning">{unavailableExplanation}</Notice>
+        </div>
+      ) : null}
 
       {uploadResult ? (
         <div className="mb-4">
@@ -161,8 +188,10 @@ export function BatchDetailsPage() {
           <section className="card card-body">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Verification status summary</h2>
-                <p className="text-xs text-slate-500">Counts reported by the backend for this batch.</p>
+                <h2 className="text-base font-semibold text-slate-900">Verification breakdown</h2>
+                <p className="text-xs text-slate-500">
+                  Per-entry readiness for this batch, with reasons rows cannot be verified yet.
+                </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Link to={`/batches/${batchId}/proposals`} className="btn btn-sm">
@@ -179,21 +208,13 @@ export function BatchDetailsPage() {
                 </Link>
               </div>
             </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {summaryEntries.length > 0 ? (
-                summaryEntries.map(([status, count]) => (
-                  <span
-                    key={status}
-                    className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm"
-                  >
-                    <StatusBadge tone={statusTone(status)}>{humanizeStatus(status)}</StatusBadge>
-                    <span className="font-semibold text-slate-800">{count}</span>
-                  </span>
-                ))
-              ) : (
-                <p className="text-sm text-slate-500">No verification statuses recorded.</p>
-              )}
-            </div>
+            {breakdown ? (
+              <div className="mt-4">
+                <VerificationBreakdownSummary breakdown={breakdown} />
+              </div>
+            ) : (
+              <p className="mt-4 text-sm text-slate-500">No verification breakdown recorded.</p>
+            )}
           </section>
 
           <section className="card overflow-hidden" aria-labelledby="entries-heading">

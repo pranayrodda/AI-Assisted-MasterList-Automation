@@ -1,6 +1,6 @@
 # AMD AI-Assisted MasterList Automation
 
-The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download.
+The current objective is to reduce manual MasterList maintenance by combining local MasterList analysis with evidence from approved official product pages. Implemented functionality includes read-only gap analysis against the local synthetic EPWD 3.0 MongoDB database, RapidFuzz candidate ranking, MasterList XLSX/JSON upload and persistence, background fetching of allowlisted official product pages into immutable evidence snapshots, and deterministic specification extraction with evidence-backed correction proposals. Task 5 adds a versioned SME review workflow with append-only audit decisions and grouped review. Task 6 adds a safe synchronous export workflow that applies only SME-approved corrections to in-memory copies of uploaded records, generates XLSX or JSON artifacts with an audit report, records export history and hashes, and serves downloads without modifying uploaded entries, snapshots, reference workbooks, or EPWD source records. Task 7 adds the React + TypeScript frontend under `frontend/` that integrates with these existing FastAPI endpoints for upload, batch history/details, verification polling, proposals, SME review, audit history, and export/download. Task 8A adds a standalone backend discovery and triage workflow that accepts analyst-exported distinct values (XLSX/JSON), compares them read-only with the configured MasterList, and generates a three-sheet XLSX discovery report without official website research or AI/LLM calls.
 
 ## Status at a glance
 
@@ -8,6 +8,7 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 |---|---|
 | Read-only gap analysis | **Implemented** |
 | RapidFuzz candidate suggestions | **Implemented** |
+| Analyst export discovery and triage (Task 8A) | **Implemented; backend only, no website or LLM** |
 | MasterList XLSX/JSON upload, entry persistence, and batch APIs | **Implemented** |
 | Approved official product-page fetching and evidence snapshots | **Implemented; initial allowlist** |
 | AMD CPU specification extraction and evidence-backed proposals | **Implemented; deterministic, no LLM** |
@@ -28,7 +29,9 @@ The current objective is to reduce manual MasterList maintenance by combining lo
 5. **Specification extraction and comparison** (`backend/app/spec_extraction/`, `backend/app/spec_comparison.py`, `backend/app/proposal_service.py`) deterministically extracts supported AMD CPU attributes from existing cleaned-text snapshots through a pluggable extractor registry. Every verified attribute keeps exact supporting text and snapshot metadata; fabricated values fail validation. Comparisons use existing workbook field mappings and safe unit normalization, gate on exact SKU identity, and store proposals in `masterlist_automation_poc.extractions` and `masterlist_automation_poc.proposals` without modifying uploaded entries or snapshots.
 6. **SME review and audit history** (`backend/app/review_service.py`) records reviewer decisions (`APPROVE`, `REJECT`, `REQUEST_CHANGES`) in append-only `masterlist_automation_poc.decisions`, updates proposal review state with optimistic version checks, and derives compatible `masterlist_automation_poc.review_groups` without grouping different SKUs or different source evidence. Group decisions require every member proposal to be pending and compatible, use MongoDB transactions when supported, and otherwise roll back proposal/group changes and remove inserted decision records on failure rather than reporting partial success. Decisions authorize export; they never modify `uploaded_entries`, snapshots, or workbooks.
 7. **Approved-only export** (`backend/app/export_service.py`) reads uploaded entries and their proposals, selects only `review_status = approved`, re-validates each linked decision, proposal version, evidence, original value, target path, and conflict rules, then applies approved values to deep-copied records. It generates a new XLSX or JSON artifact with an optional audit report, stores export metadata and SHA-256 hashes in `masterlist_automation_poc.exports`, and writes files to a controlled local export directory outside Git. Export never modifies uploaded entries, snapshots, proposals, decisions, original files, or production databases.
-8. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, source-fetch, proposal, review, and export endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, proposal, review, and export APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
+8. **API and database access** (`backend/app/main.py`, `backend/app/database/mongodb.py`) expose health, gap/suggestion, upload/batch, dashboard readiness metrics, source-fetch, proposal, review, and export endpoints. Gap analysis and suggestions read only `compute_benchmark_dw_synthetic`; upload, batch, source-fetch, proposal, review, and export APIs use only `masterlist_automation_poc`. All these paths refuse non-local MongoDB hosts.
+9. **Verification readiness breakdown** (`backend/app/verification_readiness.py`, `GET /masterlist/dashboard/metrics`) classifies every entry in completed batches into `verifiable_pending`, `verified_or_processed`, or `not_verifiable` with a reason (`no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, `no_extractor_for_source`). Supported list types come from the extractor registry and accepted domains come from the configured allowlist through the existing URL validator, so nothing is hardcoded. The breakdown is computed on read and never mutates stored entries, snapshots, proposals, decisions, or exports.
+10. **Analyst export discovery and triage** (`backend/app/masterlist_discovery.py`, `backend/app/discovery_rules.py`, `backend/app/discovery_report.py`) parses analyst-exported distinct values (Format A columns or a single distinct-value column), normalizes them deterministically, and compares them read-only with the configured MasterList. Values are classified as exact, normalized, possible alias, possible new entry, junk/placeholder, or unresolved. RapidFuzz candidates reuse the existing identifier guards; versioned junk rules are exact and field-scoped. Frequency is aggregated only for prioritization, and discovery jobs/results are stored in `masterlist_automation_poc.masterlist_discovery_jobs`. No website fetching, AI, or LLM calls occur in Task 8A.
 
 The configured workbook is the only candidate source. The synthetic `processor_catalog` collection is never treated as reference knowledge. The workbook has no approval-status field; API responses therefore identify its approval status as `not_recorded_in_workbook`, and suggestions must not be interpreted as approved values.
 
@@ -43,6 +46,9 @@ backend/
     masterlist_analyzer.py        # Allowlisted read-only gap analysis
     masterlist_suggestions.py     # RapidFuzz candidate ranking
     masterlist_uploads.py         # In-memory XLSX/JSON validation and metadata extraction
+    masterlist_discovery.py       # Analyst export parsing, discovery classification, job storage
+    discovery_rules.py            # Versioned, field-scoped junk/placeholder rules
+    discovery_report.py           # Three-sheet XLSX discovery report generation
     masterlist_upload_store.py    # Batch lifecycle, entry persistence, and indexes
     source_fetching.py            # URL validation, pinned HTTPS, robots, retries, parsing
     source_fetch_service.py       # Source registry, immutable snapshots, cache, job progress
@@ -55,6 +61,7 @@ backend/
     proposal_service.py           # Extraction/proposal persistence, indexes, batch analysis
     review_service.py             # SME decisions, audit history, grouped review, review indexes
     export_service.py             # Approved-only XLSX/JSON export, conflict checks, audit, exports collection
+    verification_readiness.py     # Per-entry verification readiness breakdown and deprecated legacy count
     hygiene/
       masterlist.py               # Shared workbook parser; legacy standardization
       pipeline.py                 # Legacy opt-in hygiene writer
@@ -167,10 +174,10 @@ npm run preview      # Preview the built app locally
 
 ### Local end-to-end workflow
 
-1. Open the Dashboard (`/`) for metrics derived from real backend responses; unavailable metrics display "Not available" rather than fabricated numbers.
+1. Open the Dashboard (`/`) for metrics derived from real backend responses: "Rows uploaded" (entries across completed batches), "Ready to verify" (`verifiable_pending`), and "Cannot be verified yet" with a reason breakdown (`no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, `no_extractor_for_source`). "Pending verification" is replaced by these readiness metrics. Unavailable metrics display "Not available" rather than fabricated numbers.
 2. Upload an `.xlsx` or `.json` MasterList (maximum 20 MB) on `/upload`, choosing a list type when needed. The file is validated in the browser, sent to `POST /masterlist/upload`, and the batch details page shows status, batch ID, list type, record count, and validation errors.
-3. Browse upload history on `/batches` and open a batch on `/batches/:batchId` to inspect metadata, verification summary, paginated original entries, and source URLs.
-4. Start source fetching on `/batches/:batchId/verify`. The page polls `GET /masterlist/fetch-jobs/{job_id}` until the job completes or fails, stops polling on terminal states/unmount, and enables specification analysis only after fetching completes. Trigger `POST /masterlist/batches/{batch_id}/analyze` to create proposals.
+3. Browse upload history on `/batches` and open a batch on `/batches/:batchId` to inspect metadata, per-entry verification breakdown, paginated original entries, and source URLs. If the batch has zero verifiable rows (for example `OS_data.xlsx`), "Start source verification" is disabled and a short explanation is shown.
+4. Start source fetching on `/batches/:batchId/verify`. The page shows the same per-batch verification breakdown and keeps "Start source verification" disabled with an explanation when there are no verifiable rows. It polls `GET /masterlist/fetch-jobs/{job_id}` until the job completes or fails, stops polling on terminal states/unmount, and enables specification analysis only after fetching completes. Trigger `POST /masterlist/batches/{batch_id}/analyze` to create proposals.
 5. Inspect proposals on `/batches/:batchId/proposals`, filtered by comparison or review status. Evidence snippets, exact supporting text, snapshot references, and official source links can be expanded; proposals are clearly marked as suggestions until an SME approves them.
 6. Review proposals on `/batches/:batchId/review`. Enter a Reviewer ID (clearly labeled POC-only and unauthenticated), confirm approvals through a dialog, provide a reason for rejection/request changes, and review backend-generated groups with affected counts and evidence before confirming. The UI sends `expected_proposal_version` and a unique `request_id` per action and reloads state on HTTP 409 conflicts.
 7. View read-only audit history on `/batches/:batchId/audit` for batch decisions or a proposal's chronological history. No edit or delete controls are provided.
@@ -184,7 +191,7 @@ npm run preview      # Preview the built app locally
 POST /masterlist/upload
 Content-Type: multipart/form-data
 file=<.xlsx or .json>
-list_type=<optional: CPU, Cloud instance, OEM server, or GPU>
+list_type=<optional: CPU, Cloud instance, OEM server, GPU, or OS>
 Idempotency-Key=<optional key to safely retry this upload>
 ```
 
@@ -198,6 +205,7 @@ Required columns:
 | Cloud instance | `instanceType`, `CPUModel`, `CloudProvider`, `Family` |
 | OEM server | `Manufacturer`, `Model` |
 | GPU | `GPUModel` or `Model`, and `GPUManufacturer`, `Manufacturer`, or `Vendor` |
+| OS | `Canonical Value (Enum)` or `Canonical Value` |
 
 The GPU columns are an initial POC assumption because the current reference parser does not define a GPU schema. Required values must be non-empty. Source URL fields are recognized by common headers such as `Source URL`, `Official URL`, `Product URL`, or `URL`. URLs are extracted only; the endpoint never visits them. The batch summary removes query strings and fragments, and URLs containing embedded credentials are rejected. `uploaded_entries.source_url` retains the original source value, as does `original_fields`.
 
@@ -657,13 +665,47 @@ Every distinct approved decision set produces a new `export_id`; previous export
 
 `GET /masterlist/exports/{export_id}/download` returns the generated XLSX or JSON with the matching Content-Type and a safe `Content-Disposition` filename. Unknown exports return HTTP 404; non-ready exports, missing files, invalid stored filenames, path traversal attempts, and content-hash mismatches return HTTP 409. Only basename filenames inside the configured `MASTERLIST_EXPORT_DIR` are served; arbitrary local files cannot be read. Export files default to `~/.amd_masterlist_automation/exports` (outside the Git repository). The only new MongoDB writes are export metadata in `masterlist_automation_poc.exports`; existing local-MongoDB loopback guards remain enforced, no external AI calls are made, and exports are created only on explicit SME-approved export requests from the React frontend.
 
+### Verification readiness and dashboard metrics
+
+```text
+GET /masterlist/dashboard/metrics
+```
+
+Returns a per-entry verification readiness breakdown across all entries in completed batches. `GET /masterlist/metrics` is an undocumented alias with the same response. `total_entries` counts entries in completed batches; every entry is counted in exactly one bucket, so `verifiable_pending + verified_or_processed + not_verifiable == total_entries` and the reason counts sum to `not_verifiable`.
+
+- `verifiable_pending`: list type is supported by a registered extractor, the entry has a non-empty source URL, the URL is accepted by the configured official-domain allowlist, a registered extractor exists for that source and list type, and no verification or comparison result exists yet.
+- `verified_or_processed`: the entry already has a stored verification/comparison result, such as a proposal referencing the entry or an explicit non-pending verification result.
+- `not_verifiable`: the entry cannot currently be verified. `not_verifiable_reasons` breaks the count into `no_source_url`, `unsupported_list_type`, `domain_not_allowlisted`, and `no_extractor_for_source`. Entries are checked in that classification order: processed first, then unsupported list type, then missing source URL, then URL validation (invalid, blocked, homepage, and non-allowlisted URLs are bucketed under `domain_not_allowlisted`), then extractor availability.
+
+Both supported list types and extracted source domains are derived from the extractor registry, and the domain check uses the existing `validate_source_url` allowlist with `OFFICIAL_SOURCE_DOMAINS`; no domains or list types are hardcoded. If metrics cannot be computed, the endpoint returns HTTP 503.
+
+Example response:
+
+```json
+{
+  "total_entries": 7,
+  "verifiable_pending": 1,
+  "verified_or_processed": 2,
+  "not_verifiable": 4,
+  "not_verifiable_reasons": {
+    "no_source_url": 1,
+    "unsupported_list_type": 1,
+    "domain_not_allowlisted": 1,
+    "no_extractor_for_source": 1
+  },
+  "pending_verification": 6
+}
+```
+
+**Deprecated:** `pending_verification` is kept only for backward compatibility. It mirrors the legacy raw `verification_status == "pending"` row count, which is effectively the uploaded row count because every entry starts pending and analysis does not mutate entry status. It is not a readiness or action-queue metric; use `verifiable_pending` instead.
+
 ### Read upload batches and entries
 
 - `GET /masterlist/batches?limit=100&offset=0` lists batches, newest first, with pagination.
-- `GET /masterlist/batches/{batch_id}` returns batch metadata, persisted-entry count, and counts by verification status.
+- `GET /masterlist/batches/{batch_id}` returns batch metadata, persisted-entry count, a per-entry `verification_breakdown`, and the deprecated raw `verification_status_summary`.
 - `GET /masterlist/batches/{batch_id}/entries?limit=100&offset=0&verification_status=pending` returns original uploaded fields with pagination and an optional exact status filter. `limit` is 1–500; `offset` must be non-negative. Failed or in-progress batch entries return HTTP 409 rather than exposing partial data.
 
-The batch list returns `{ "total": 1, "limit": 100, "offset": 0, "batches": [...] }`; each batch includes its ID, filename, list type, row count, status, timestamp, and safe failure reason when present. Batch detail adds `total_entries` and a `verification_status_summary`, for example `{ "total_entries": 1, "verification_status_summary": { "pending": 1 } }`.
+The batch list returns `{ "total": 1, "limit": 100, "offset": 0, "batches": [...] }`; each batch includes its ID, filename, list type, row count, status, timestamp, and safe failure reason when present. Batch detail adds `total_entries`, `verification_breakdown` (the same fields as the dashboard metrics response without the deprecated `pending_verification` field), and `verification_status_summary`. `verification_status_summary` is **deprecated** and retained for backward compatibility only; its raw stored `pending` count is not a readiness metric because every uploaded entry starts pending and batch analysis does not change stored entry status. Use `verification_breakdown` to determine whether a batch has verifiable rows.
 
 Example entry response:
 
@@ -719,6 +761,94 @@ SKU suffixes, numeric identifiers/version tokens, cloud instance generation/size
 
 Gap analysis and suggestions only read the synthetic database and configured workbook. They do not update MongoDB or approve suggestions. Official pages are accessed only through the separately described allowlisted fetch API; no AI services are contacted.
 
+### Analyst export discovery and triage (Task 8A)
+
+```text
+POST /masterlist/discovery/upload
+Content-Type: multipart/form-data
+file=<.xlsx or .json>
+category=<CPUModel | instanceType | ServerOEM | GPU | OS>
+field_name=<required for single-column Format B>
+GET  /masterlist/discovery/{discovery_id}
+GET  /masterlist/discovery/{discovery_id}/download
+```
+
+Task 8A runs after analysts export distinct values from RStudio. It compares those values with the existing configured MasterList workbook (`MASTERLIST_PATH`, default `sample_data/MasterList_v3.xlsx`), which is used read-only. Analyst-exported values are never treated as approved reference data and are never promoted into the MasterList. Because the workbook has no approval field, the reference status is reported as `approval_not_verified`; no SME approval metadata is fabricated. **No official website fetching, AI, or LLM calls occur in Task 8A.**
+
+Accepted inputs (maximum 20 MiB):
+
+- **Format A** — `field_name`, `raw_value`, optional `frequency`, optional `context`. XLSX uses these as headers; JSON uses `{ "category": "CPUModel", "rows": [ { "field_name": "CPUModel", "raw_value": "AMD EPYC 9654", "frequency": 12, "context": "export" } ] }`.
+- **Format B** — one column of distinct values. The request (or JSON payload) must supply `category` and `field_name`. JSON may use `{ "category": "CPUModel", "field_name": "CPUModel", "values": ["AMD EPYC 9654"] }`.
+
+Validation rejects unsupported extensions, files over 20 MiB, empty files, malformed XLSX/JSON, missing `raw_value`, invalid frequencies (non-integral, non-numeric, or below 1), unsupported categories, and missing category/field metadata with HTTP 422 and a `validation_errors` list. Blank `raw_value` cells are retained and classified as placeholders rather than discarded. Duplicate raw values are aggregated; original row references and frequencies are preserved.
+
+`CPUModel` matching is implemented. `instanceType`, `ServerOEM`, `GPU`, and `OS` are accepted for future categories, but every value is stored as `UNRESOLVED` with a "not implemented in Task 8A" reason; no vendor-specific matching runs for them.
+
+Deterministic normalization trims whitespace, collapses repeated spaces, case-folds for comparison, and treats dashes/underscores as safe separators. Model numbers, SKU suffixes, and version tokens are never removed, so `AMD EPYC_9654` may normalize to the same reference as `AMD EPYC 9654`, while `EPYC 9654` and `EPYC 9654P` remain distinct products.
+
+Classifications:
+
+| Classification | Meaning |
+|---|---|
+| `EXACT_MATCH` | The raw value exactly equals a configured reference value. |
+| `NORMALIZED_MATCH` | Normalization maps the value to exactly one reference value. |
+| `POSSIBLE_ALIAS` | RapidFuzz suggests a reference candidate; provisional and requires SME review. |
+| `POSSIBLE_NEW_ENTRY` | No compatible candidate exists; provisional and requires official research and SME review. |
+| `JUNK_OR_PLACEHOLDER` | Matched a deterministic, versioned, field-scoped junk rule (`N/A`, `NA`, `Unknown`, `Null`, `To Be Filled By O.E.M.`, `Default string`, or empty). |
+| `UNRESOLVED` | Conflicting candidates, tied fuzzy results, an unsupported category, or insufficient information. |
+
+Junk rules use exact, case-insensitive, whitespace-collapsed matching (no substring matching) and are versioned (`JUNK_RULES_VERSION`, currently `1`). Fuzzy similarity never establishes correctness: at most three candidates are returned with similarity/ranking scores, workbook/sheet, explanation, and identifier-mismatch warnings. Candidates whose SKU/model identifiers differ (for example `9654` vs `9654P`) are excluded from alias suggestions and surfaced only as warnings; no aliases are created automatically.
+
+Frequency defaults to 1 and is marked assumed when absent. Duplicate raw values aggregate frequencies and keep the original row references. Frequency is used only to prioritize work, never as evidence of correctness.
+
+Discovery jobs are stored in `masterlist_automation_poc.masterlist_discovery_jobs` with input type `ANALYST_EXPORT`, format, category/field, input summary, classification counts, total affected frequency, report reference, timestamps, status, and results. The only database access is through the existing local-loopback MongoDB guard. The configured workbook, `uploaded_entries`, proposals, decisions, snapshots, exports, and EPWD databases are not modified.
+
+Example upload response:
+
+```json
+{
+  "discovery_id": "0c3b0d0c-2a2b-4f7e-9e63-6c2f2f0f6a11",
+  "status": "completed",
+  "input_type": "ANALYST_EXPORT",
+  "input_format": "format_a",
+  "category": "CPUModel",
+  "field_name": "CPUModel",
+  "input_summary": {
+    "total_input_rows": 4,
+    "distinct_value_count": 3,
+    "duplicate_input_row_count": 1,
+    "assumed_frequency_row_count": 0
+  },
+  "classification_counts": {
+    "EXACT_MATCH": 1,
+    "NORMALIZED_MATCH": 1,
+    "POSSIBLE_ALIAS": 1,
+    "POSSIBLE_NEW_ENTRY": 0,
+    "JUNK_OR_PLACEHOLDER": 0,
+    "UNRESOLVED": 0
+  },
+  "total_affected_frequency": 12,
+  "reference": {
+    "source": "configured_masterlist_workbook",
+    "workbook": "MasterList_v3.xlsx",
+    "approval_status": "approval_not_verified",
+    "candidate_count": 120
+  },
+  "report_reference": "discovery_report:0c3b0d0c-...",
+  "report_download_url": "/masterlist/discovery/0c3b0d0c-.../download"
+}
+```
+
+`GET /masterlist/discovery/{discovery_id}` returns the same summary, classification counts, and processing status. `GET /masterlist/discovery/{discovery_id}/download` returns the XLSX report; unknown IDs return 404 and non-completed jobs return 409.
+
+The report has exactly three sheets:
+
+1. **Summary** — discovery metadata, reference workbook/approval status, input totals, one count per classification, and total affected record frequency.
+2. **Discovery Results** — field name, original value, frequency, normalized value, classification, suggested canonical value, top candidate scores, identifier mismatch warning, reason, reference source, requires official research, and requires SME review.
+3. **Unmatched Priorities** — unmatched value, frequency, candidate category, suggested next action, and classification, sorted by descending frequency.
+
+The uploaded file is parsed in memory and is not modified. Task 8B (official-source discovery for provisional new entries) is not implemented.
+
 ## Retained legacy utilities (not the current project workflow)
 
 These are preserved for existing users and tests, not positioned as the future product:
@@ -736,7 +866,7 @@ These commands have local MongoDB guards. Do not use the legacy writer as the Ma
 3. **Export enhancements (planned):** capture original workbook sheet metadata and layout during upload for exact multi-sheet reconstruction, add authenticated export authorization, and add durable asynchronous export/reconciliation for large batches.
 4. **Additional official-source extractors:** implement Intel, Dell, AWS, Azure, and GCP extractors behind the existing pluggable interface.
 5. **Versioned reference knowledge:** store provenance, source evidence, approval state, and revisions in a governed reference store; the current workbook has no version or approval metadata.
-6. **Discovery and operations hardening:** add approved discovery connectors and durable job processing/reconciliation.
+6. **Discovery follow-ups (Task 8B):** add official-source research for provisional new entries and aliases, durable discovery job processing/reconciliation, and SME-approved junk-rule additions; Task 8B is not implemented.
 
 Approved corrections are applied only by the export workflow to in-memory copies and newly generated output files. Export does not modify uploaded entries, snapshots, proposals, decisions, or workbooks.
 
@@ -748,7 +878,7 @@ Run the full suite from the repository root:
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure and decision-insert rollback, original-value preservation, approved-only XLSX/JSON export, pending/rejected/needs-changes filtering, multiple approved fields per entry, conflict detection (conflicting values, duplicate approvals, missing entries, original-value mismatch, missing/invalid decisions, version mismatch, unsupported/ambiguous paths, overlapping updates, incomplete sheet metadata), nested JSON updates, multi-sheet export from metadata, audit completeness, export history and decision-set identity, idempotent retries, download API errors and path-traversal protection, integrity hash checks, unsupported formats, database write isolation, Excel formula injection prevention, export content hashing, synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by automated tests. The Task 5 grouped-approval fallback was additionally checked against a disposable local standalone MongoDB database (successful group approval, simulated second-decision insert failure rollback, and retry); that disposable database was removed after the check and existing local databases were left untouched.
+The suite covers API validation, read-only gap/suggestion behavior, candidate ranking and identifier protection, upload and batch persistence, verification readiness breakdown classification (allowlisted AMD CPU rows, CPU rows without URLs, OS rows, non-allowlisted domains, allowlisted domains without extractors, already processed entries, registry/allowlist-driven behavior, sum invariants, and deprecated compatibility fields), official source URL/redirect/robots/DNS protections, mocked fetch behavior, caching, immutable snapshots, background jobs, deterministic AMD CPU specification extraction, evidence validation, SKU identity/suffix protection, unit normalization, comparison statuses, duplicate proposal prevention, MongoDB write isolation, proposal API pagination/filtering, SME approval/rejection/request-changes decisions, version conflicts, duplicate request IDs, concurrent decisions, append-only audit history, grouped review, SKU and source-evidence isolation, group approval/rejection, partial group failure and decision-insert rollback, original-value preservation, approved-only XLSX/JSON export, pending/rejected/needs-changes filtering, multiple approved fields per entry, conflict detection (conflicting values, duplicate approvals, missing entries, original-value mismatch, missing/invalid decisions, version mismatch, unsupported/ambiguous paths, overlapping updates, incomplete sheet metadata), nested JSON updates, multi-sheet export from metadata, audit completeness, export history and decision-set identity, idempotent retries, download API errors and path-traversal protection, integrity hash checks, unsupported formats, database write isolation, Excel formula injection prevention, export content hashing, Task 8A discovery (XLSX/JSON Format A, single-column Format B, missing category, exact and normalized matches, similar-SKU rejection, provisional aliases/new entries, versioned junk rules, unresolved conflicts, frequency aggregation/defaults/validation, candidate ranking, report generation/download and headers, summary accuracy, read-only reference hashing, MongoDB write isolation, and existing API regressions), synthetic generation, and retained legacy behavior. No live MongoDB or website requests are made by automated tests. The Task 5 grouped-approval fallback was additionally checked against a disposable local standalone MongoDB database (successful group approval, simulated second-decision insert failure rollback, and retry); that disposable database was removed after the check and existing local databases were left untouched.
 
 Frontend tests are run from `frontend/`:
 
@@ -760,7 +890,7 @@ npm test
 npm run build
 ```
 
-The Vitest + Testing Library suite uses mocked API responses and makes no live backend, MongoDB, or website requests. It covers upload file validation (type, emptiness, 20 MB limit), successful upload with idempotency key and navigation, rejected and failed uploads, batch listing and pagination, batch details, entries pagination, fetch-job polling and cleanup, analysis triggering after a completed fetch job, proposal comparison statuses and evidence expansion, individual approval confirmation, rejection with required reason, 409 version conflicts, group review evidence/counts/confirmation/conflicts, audit history and filters, XLSX and JSON exports, conflict and download failures, API error handling, empty states, and export download filename parsing. The build must pass `tsc --noEmit` and Vite production bundling.
+The Vitest + Testing Library suite uses mocked API responses and makes no live backend, MongoDB, or website requests. It covers upload file validation (type, emptiness, 20 MB limit), successful upload with idempotency key and navigation, rejected and failed uploads, batch listing and pagination, batch details with verification breakdown, entries pagination, disabled start-verification actions for zero-verifiable batches, dashboard readiness cards and reason breakdown, fetch-job polling and cleanup, analysis triggering after a completed fetch job, proposal comparison statuses and evidence expansion, individual approval confirmation, rejection with required reason, 409 version conflicts, group review evidence/counts/confirmation/conflicts, audit history and filters, XLSX and JSON exports, conflict and download failures, API error handling, empty states, and export download filename parsing. The build must pass `tsc --noEmit` and Vite production bundling.
 
 ## Known limitations
 
@@ -780,4 +910,5 @@ The Vitest + Testing Library suite uses mocked API responses and makes no live b
 - The React frontend is a local Vite development app; it does not add production hosting, authentication, or CORS configuration, and relies on the Vite dev proxy in local development.
 - Reviewer identity is kept only in browser memory for the session and sent as an unauthenticated request-supplied `reviewer_id`; reloading clears it. Uploaded MasterList contents are never persisted to `localStorage` or `sessionStorage`, and no credentials or AI keys are bundled in the frontend.
 - Frontend downloads use a short-lived browser blob URL for the generated export file; authoritative artifacts and hashes remain on the backend. The UI does not implement proposal revision reopening (the `needs_changes` → `pending` HTTP endpoint is still absent) or any production MongoDB update.
-- Dashboard metrics are derived only from completed real API responses. If the batch list exceeds 500 entries or a needed request fails, unavailable metrics show "Not available" instead of being fabricated; the dashboard does not display partial guessed totals.
+- Dashboard metrics are derived only from completed real API responses. If the batch list exceeds 500 entries or a needed request fails, unavailable metrics show "Not available" instead of being fabricated; the dashboard does not display partial guessed totals. The metrics API retains the legacy `pending_verification` field as deprecated for backward compatibility; the UI uses the per-entry `verifiable_pending` and `not_verifiable` breakdown instead.
+- Task 8A discovery is a backend-only triage workflow. It performs no official website research and no AI/LLM reasoning; `POSSIBLE_ALIAS`, `POSSIBLE_NEW_ENTRY`, and `UNRESOLVED` are provisional and require SME review. Only `CPUModel` has reference matching; other accepted categories are marked `UNRESOLVED`. Discovery jobs and results are stored only in `masterlist_automation_poc.masterlist_discovery_jobs` with no retention/cleanup job, and there is no React UI for Task 8A.

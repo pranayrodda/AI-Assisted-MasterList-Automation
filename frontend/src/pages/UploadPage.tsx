@@ -154,6 +154,7 @@ export function UploadPage() {
             <option value="Cloud instance">Cloud instance</option>
             <option value="OEM server">OEM server</option>
             <option value="GPU">GPU</option>
+            <option value="OS">OS</option>
           </select>
         </div>
 

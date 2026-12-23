@@ -1,6 +1,7 @@
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AnalysisResponse, FetchJob } from '../../types/masterlist';
+import { makeBatch, makeVerificationBreakdown } from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
 
 const TS = '2026-01-15T10:00:00.000Z';
@@ -44,6 +45,9 @@ describe('VerificationPage', () => {
     try {
       let jobFetches = 0;
       const fetchMock = mockFetch((url, init) => {
+        if (url.pathname === '/masterlist/batches/batch-1') {
+          return jsonResponse(makeBatch());
+        }
         if (
           url.pathname === '/masterlist/batches/batch-1/fetch-sources' &&
           init.method === 'POST'
@@ -77,6 +81,8 @@ describe('VerificationPage', () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
+      expect(screen.getByText('Verification breakdown')).toBeInTheDocument();
+      expect(screen.getByText('Rows uploaded')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Start source verification' }));
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
@@ -111,6 +117,9 @@ describe('VerificationPage', () => {
     try {
       let jobFetches = 0;
       mockFetch((url) => {
+        if (url.pathname === '/masterlist/batches/batch-1') {
+          return jsonResponse(makeBatch());
+        }
         if (url.pathname === '/masterlist/fetch-jobs/job-1') {
           jobFetches += 1;
           return jsonResponse(makeJob({ status: 'queued', completed: 0 }));
@@ -136,6 +145,9 @@ describe('VerificationPage', () => {
 
   it('displays safe failure details and does not enable analysis for a failed job', async () => {
     mockFetch((url) => {
+      if (url.pathname === '/masterlist/batches/batch-1') {
+        return jsonResponse(makeBatch());
+      }
       if (url.pathname === '/masterlist/fetch-jobs/job-failed') {
         return jsonResponse(
           makeJob({
@@ -164,6 +176,9 @@ describe('VerificationPage', () => {
 
   it('shows an error when the fetch job cannot be started', async () => {
     mockFetch((url, init) => {
+      if (url.pathname === '/masterlist/batches/batch-1') {
+        return jsonResponse(makeBatch());
+      }
       if (
         url.pathname === '/masterlist/batches/batch-1/fetch-sources' &&
         init.method === 'POST'
@@ -181,6 +196,9 @@ describe('VerificationPage', () => {
 
   it('triggers analysis only after a completed fetch job and shows the result', async () => {
     const fetchMock = mockFetch((url, init) => {
+      if (url.pathname === '/masterlist/batches/batch-1') {
+        return jsonResponse(makeBatch());
+      }
       if (url.pathname === '/masterlist/fetch-jobs/job-done') {
         return jsonResponse(
           makeJob({
@@ -216,5 +234,48 @@ describe('VerificationPage', () => {
       '/batches/batch-1/proposals',
     );
     expect(fetchMock.mock.calls.length).toBeGreaterThan(requestBefore);
+  });
+
+  it('disables source verification and explains why when a batch has no verifiable rows', async () => {
+    const fetchMock = mockFetch((url) => {
+      if (url.pathname === '/masterlist/batches/batch-os') {
+        return jsonResponse(
+          makeBatch({
+            batch_id: 'batch-os',
+            filename: 'OS_data.xlsx',
+            list_type: 'OS',
+            total_entries: 4,
+            verification_status_summary: { pending: 4 },
+            verification_breakdown: makeVerificationBreakdown({
+              total_entries: 4,
+              verifiable_pending: 0,
+              verified_or_processed: 0,
+              not_verifiable: 4,
+              not_verifiable_reasons: {
+                no_source_url: 0,
+                unsupported_list_type: 4,
+                domain_not_allowlisted: 0,
+                no_extractor_for_source: 0,
+              },
+            }),
+          }),
+        );
+      }
+      throw new Error(`Unexpected request ${url.pathname}`);
+    });
+
+    renderApp('/batches/batch-os/verify');
+
+    expect(
+      await screen.findByText('No verifiable rows: this list type is stored only.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start source verification' })).toBeDisabled();
+    expect(screen.getByText('Verification breakdown')).toBeInTheDocument();
+    expect(screen.getByText('Rows uploaded')).toBeInTheDocument();
+    expect(screen.getByText('Cannot be verified yet')).toBeInTheDocument();
+    expect(screen.getByText('Unsupported list type')).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).includes('/fetch-sources')),
+    ).toBe(false);
   });
 });

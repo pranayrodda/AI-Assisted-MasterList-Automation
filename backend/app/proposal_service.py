@@ -19,6 +19,7 @@ from .spec_extraction import (
     SpecificationExtractor,
     get_extractor,
     run_extractor,
+    supported_list_types,
 )
 from .spec_extraction.units import extract_sku_tokens
 
@@ -234,13 +235,14 @@ def analyze_batch_proposals(
     }
     used_snapshots: set[str] = set()
     extraction_cache: dict[str, dict[str, Any]] = {}
+    supported_types = set(supported_list_types())
 
     def skip(reason: str) -> None:
         summary["entries_skipped"] += 1
         summary["skip_reasons"][reason] = summary["skip_reasons"].get(reason, 0) + 1
 
     for entry in entries:
-        if entry.get("list_type") != "CPU":
+        if entry.get("list_type") not in supported_types:
             skip("unsupported_list_type")
             continue
         raw_url = entry.get("source_url")

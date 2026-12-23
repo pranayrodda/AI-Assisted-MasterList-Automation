@@ -17,6 +17,13 @@ describe('UploadPage', () => {
     expect(validateMasterlistFile(oversized)).toMatch(/20 MB/);
   });
 
+  it('offers the OS list type', () => {
+    mockFetch(() => jsonResponse({}, { status: 500 }));
+    renderApp('/upload');
+
+    expect(screen.getByRole('option', { name: 'OS' })).toBeInTheDocument();
+  });
+
   it('shows a client-side validation error for unsupported files and does not call the API', async () => {
     const user = userEvent.setup({ applyAccept: false });
     const fetchMock = mockFetch(() => jsonResponse({}, { status: 500 }));

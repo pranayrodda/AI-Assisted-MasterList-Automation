@@ -5,9 +5,10 @@ import { ErrorAlert } from '../components/common/ErrorAlert';
 import { LoadingSkeleton } from '../components/common/LoadingSkeleton';
 import { PageHeader, Notice, StatCard } from '../components/common/PageHeader';
 import { StatusBadge, statusTone } from '../components/common/StatusBadge';
+import { VerificationReasonList } from '../components/common/VerificationBreakdown';
 import { errorMessage } from '../services/api';
 import { masterlistApi } from '../services/masterlistApi';
-import type { BatchSummary } from '../types/masterlist';
+import type { BatchSummary, DashboardMetrics } from '../types/masterlist';
 import { formatDateTime, humanizeStatus } from '../utils/format';
 
 interface DashboardData {
@@ -17,7 +18,7 @@ interface DashboardData {
   completed: number | null;
   failed: number | null;
   rejected: number | null;
-  pendingVerification: number | null;
+  metrics: DashboardMetrics | null;
   pendingReviews: number | null;
   approvedCorrections: number | null;
 }
@@ -25,7 +26,10 @@ interface DashboardData {
 const BREAKDOWN_BATCH_LIMIT = 100;
 
 async function loadDashboard(): Promise<DashboardData> {
-  const firstPage = await masterlistApi.listBatches(500, 0);
+  const [firstPage, metrics] = await Promise.all([
+    masterlistApi.listBatches(500, 0),
+    masterlistApi.getDashboardMetrics(),
+  ]);
   const total = firstPage.total;
   const completeList = total <= 500 && firstPage.batches.length === total;
 
@@ -37,7 +41,7 @@ async function loadDashboard(): Promise<DashboardData> {
       completed: null,
       failed: null,
       rejected: null,
-      pendingVerification: null,
+      metrics,
       pendingReviews: null,
       approvedCorrections: null,
     };
@@ -55,21 +59,11 @@ async function loadDashboard(): Promise<DashboardData> {
       completed,
       failed,
       rejected,
-      pendingVerification: null,
+      metrics,
       pendingReviews: null,
       approvedCorrections: null,
     };
   }
-
-  const detailResults = await Promise.allSettled(
-    firstPage.batches.map((batch) => masterlistApi.getBatch(batch.batch_id)),
-  );
-  const pendingVerification = detailResults.every((r) => r.status === 'fulfilled')
-    ? detailResults.reduce((sum, result) => {
-        if (result.status !== 'fulfilled') return sum;
-        return sum + (result.value.verification_status_summary?.pending ?? 0);
-      }, 0)
-    : null;
 
   const proposalResults = await Promise.allSettled(
     firstPage.batches.map(async (batch) => {
@@ -95,7 +89,7 @@ async function loadDashboard(): Promise<DashboardData> {
     completed,
     failed,
     rejected,
-    pendingVerification,
+    metrics,
     pendingReviews,
     approvedCorrections,
   };
@@ -168,11 +162,32 @@ export function Dashboard() {
           }
         />
         <StatCard
-          label="Pending verification"
-          value={metricValue(data?.pendingVerification ?? null)}
+          label="Rows uploaded"
+          value={metricValue(data?.metrics?.total_entries ?? null)}
+          loading={loading}
+          hint="Entries across completed batches"
+        />
+        <StatCard
+          label="Ready to verify"
+          value={metricValue(data?.metrics?.verifiable_pending ?? null)}
+          loading={loading}
+          tone="blue"
+          hint={
+            data?.metrics
+              ? `${data.metrics.verified_or_processed} already verified or processed`
+              : undefined
+          }
+        />
+        <StatCard
+          label="Cannot be verified yet"
+          value={metricValue(data?.metrics?.not_verifiable ?? null)}
           loading={loading}
           tone="amber"
-          hint={data?.pendingVerification === null && !loading ? 'Not derivable from the available batch page' : 'Entries awaiting verification'}
+          hint={
+            data?.metrics ? (
+              <VerificationReasonList reasons={data.metrics.not_verifiable_reasons} />
+            ) : undefined
+          }
         />
         <StatCard
           label="Pending SME reviews"

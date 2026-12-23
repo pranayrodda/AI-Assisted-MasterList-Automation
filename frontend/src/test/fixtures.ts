@@ -3,6 +3,7 @@ import type {
   BatchDetail,
   BatchListResponse,
   BatchSummary,
+  DashboardMetrics,
   Decision,
   EntryListResponse,
   ExportResult,
@@ -13,9 +14,38 @@ import type {
   ReviewGroupListResponse,
   UploadedEntry,
   UploadResponse,
+  VerificationBreakdown,
 } from '../types/masterlist';
 
 const TS = '2026-01-15T10:00:00.000Z';
+
+export function makeVerificationBreakdown(
+  overrides: Partial<VerificationBreakdown> = {},
+): VerificationBreakdown {
+  return {
+    total_entries: 2,
+    verifiable_pending: 1,
+    verified_or_processed: 1,
+    not_verifiable: 0,
+    not_verifiable_reasons: {
+      no_source_url: 0,
+      unsupported_list_type: 0,
+      domain_not_allowlisted: 0,
+      no_extractor_for_source: 0,
+    },
+    ...overrides,
+  };
+}
+
+export function makeDashboardMetrics(
+  overrides: Partial<DashboardMetrics> = {},
+): DashboardMetrics {
+  return {
+    ...makeVerificationBreakdown(),
+    pending_verification: 1,
+    ...overrides,
+  };
+}
 
 export function makeBatch(overrides: Partial<BatchDetail> = {}): BatchDetail {
   return {
@@ -28,6 +58,7 @@ export function makeBatch(overrides: Partial<BatchDetail> = {}): BatchDetail {
     failure_reason: null,
     total_entries: 2,
     verification_status_summary: { pending: 1, verified: 1 },
+    verification_breakdown: makeVerificationBreakdown(),
     ...overrides,
   };
 }

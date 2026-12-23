@@ -10,6 +10,7 @@ import type {
   BatchDecisionListResponse,
   BatchDetail,
   BatchListResponse,
+  DashboardMetrics,
   DecisionRequestBody,
   EntryListResponse,
   ExportRequestBody,
@@ -63,6 +64,10 @@ export const masterlistApi = {
     return request<BatchListResponse>(
       `/masterlist/batches${queryString({ limit, offset })}`,
     );
+  },
+
+  getDashboardMetrics() {
+    return request<DashboardMetrics>('/masterlist/dashboard/metrics');
   },
 
   getBatch(batchId: string) {

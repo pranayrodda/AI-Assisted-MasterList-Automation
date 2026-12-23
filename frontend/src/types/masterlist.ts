@@ -35,9 +35,36 @@ export interface BatchRecord extends BatchSummary {
   sheet_name?: string | null;
 }
 
+export type VerificationReasonKey =
+  | 'no_source_url'
+  | 'unsupported_list_type'
+  | 'domain_not_allowlisted'
+  | 'no_extractor_for_source';
+
+export interface VerificationBreakdown {
+  total_entries: number;
+  verifiable_pending: number;
+  verified_or_processed: number;
+  not_verifiable: number;
+  not_verifiable_reasons: Record<VerificationReasonKey, number>;
+}
+
+export interface DashboardMetrics extends VerificationBreakdown {
+  /**
+   * @deprecated Legacy raw verification_status == "pending" row count. Use
+   * verifiable_pending for rows that can actually be verified.
+   */
+  pending_verification?: number;
+}
+
 export interface BatchDetail extends BatchRecord {
   total_entries: number;
+  /**
+   * Raw stored verification statuses retained for backward compatibility. Its
+   * pending count is not a readiness metric; use verification_breakdown.
+   */
   verification_status_summary: Record<string, number>;
+  verification_breakdown: VerificationBreakdown;
 }
 
 export interface BatchListResponse {

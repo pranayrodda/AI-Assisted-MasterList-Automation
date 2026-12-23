@@ -34,7 +34,7 @@ export function StatCard({
 }: {
   label: string;
   value: string | number;
-  hint?: string;
+  hint?: ReactNode;
   loading?: boolean;
   tone?: 'default' | 'green' | 'amber' | 'red' | 'blue';
 }) {
@@ -56,7 +56,7 @@ export function StatCard({
       ) : (
         <p className={`mt-2 text-3xl font-bold tracking-tight ${valueTone}`}>{value}</p>
       )}
-      {hint ? <p className="mt-1 text-xs text-slate-500">{hint}</p> : null}
+      {hint ? <div className="mt-1 text-xs text-slate-500">{hint}</div> : null}
     </div>
   );
 }

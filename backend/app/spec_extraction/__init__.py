@@ -11,6 +11,7 @@ from .base import (
     register_extractor,
     registered_extractors,
     run_extractor,
+    supported_list_types,
     validate_attribute_evidence,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "register_extractor",
     "registered_extractors",
     "run_extractor",
+    "supported_list_types",
     "validate_attribute_evidence",
 ]

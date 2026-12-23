@@ -1,7 +1,11 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { makeBatch, makeBatchList, makeBatchSummary } from '../../test/fixtures';
+import {
+  makeBatchList,
+  makeBatchSummary,
+  makeDashboardMetrics,
+} from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
 
 function statCardText(label: string): string {
@@ -12,6 +16,12 @@ function statCardText(label: string): string {
 function statValue(label: string): string {
   const labelElement = screen.getByText(label);
   return labelElement.parentElement?.children[1]?.textContent ?? '';
+}
+
+function requestedPaths(fetchMock: ReturnType<typeof mockFetch>): string[] {
+  return fetchMock.mock.calls.map(
+    ([input]) => new URL(String(input), 'http://localhost').pathname,
+  );
 }
 
 function proposalResponse(total: number) {
@@ -27,8 +37,8 @@ function proposalResponse(total: number) {
 }
 
 describe('Dashboard', () => {
-  it('derives dashboard metrics and recent activity from real backend responses', async () => {
-    mockFetch((url) => {
+  it('shows verification readiness and review metrics from real backend responses', async () => {
+    const fetchMock = mockFetch((url) => {
       if (url.pathname === '/masterlist/batches') {
         return jsonResponse(
           makeBatchList({
@@ -50,21 +60,20 @@ describe('Dashboard', () => {
           }),
         );
       }
-      if (url.pathname === '/masterlist/batches/batch-1') {
+      if (url.pathname === '/masterlist/dashboard/metrics') {
         return jsonResponse(
-          makeBatch({
-            batch_id: 'batch-1',
-            verification_status_summary: { pending: 5, verified: 2 },
-          }),
-        );
-      }
-      if (url.pathname === '/masterlist/batches/batch-2') {
-        return jsonResponse(
-          makeBatch({
-            batch_id: 'batch-2',
-            filename: 'rejected.xlsx',
-            processing_status: 'rejected',
-            verification_status_summary: { pending: 0 },
+          makeDashboardMetrics({
+            total_entries: 5,
+            verifiable_pending: 2,
+            verified_or_processed: 1,
+            not_verifiable: 2,
+            not_verifiable_reasons: {
+              no_source_url: 1,
+              unsupported_list_type: 1,
+              domain_not_allowlisted: 0,
+              no_extractor_for_source: 0,
+            },
+            pending_verification: 5,
           }),
         );
       }
@@ -88,9 +97,15 @@ describe('Dashboard', () => {
     expect(statValue('Completed uploads')).toBe('1');
     expect(statValue('Failed uploads')).toBe('1');
     expect(statCardText('Failed uploads')).toContain('Includes 1 validation-rejected upload');
-    expect(statValue('Pending verification')).toBe('5');
+    expect(statValue('Rows uploaded')).toBe('5');
+    expect(statValue('Ready to verify')).toBe('2');
+    expect(statCardText('Ready to verify')).toContain('1 already verified or processed');
+    expect(statValue('Cannot be verified yet')).toBe('2');
+    expect(statCardText('Cannot be verified yet')).toContain('No source URL');
+    expect(statCardText('Cannot be verified yet')).toContain('Unsupported list type');
     expect(statValue('Pending SME reviews')).toBe('4');
     expect(statValue('Approved corrections')).toBe('3');
+    expect(screen.queryByText('Pending verification')).not.toBeInTheDocument();
 
     expect(screen.getByRole('link', { name: 'completed.xlsx' })).toHaveAttribute(
       'href',
@@ -100,6 +115,7 @@ describe('Dashboard', () => {
       'href',
       '/batches/batch-2',
     );
+    expect(requestedPaths(fetchMock)).not.toContain('/masterlist/batches/batch-1');
     expect(screen.getByText(/Reviewer IDs are request-supplied and unauthenticated/)).toBeInTheDocument();
   });
 
@@ -121,6 +137,16 @@ describe('Dashboard', () => {
           }),
         );
       }
+      if (url.pathname === '/masterlist/dashboard/metrics') {
+        return jsonResponse(
+          makeDashboardMetrics({
+            total_entries: 5,
+            verifiable_pending: 2,
+            verified_or_processed: 1,
+            not_verifiable: 2,
+          }),
+        );
+      }
       throw new Error(`Unexpected request ${url.pathname}`);
     });
 
@@ -128,23 +154,37 @@ describe('Dashboard', () => {
     expect(await screen.findByText('one.xlsx')).toBeInTheDocument();
 
     expect(statValue('Total upload batches')).toBe('600');
-    expect(screen.getAllByText('Not available')).toHaveLength(5);
-    expect(
-      fetchMock.mock.calls.some(([input]) => String(input).includes('/masterlist/batches/batch-1')),
-    ).toBe(false);
+    expect(statValue('Rows uploaded')).toBe('5');
+    expect(statValue('Ready to verify')).toBe('2');
+    expect(statValue('Cannot be verified yet')).toBe('2');
+    expect(screen.getAllByText('Not available')).toHaveLength(4);
+    expect(requestedPaths(fetchMock)).not.toContain('/masterlist/batches/batch-1');
   });
 
   it('shows zero metrics and an empty state when no batches exist', async () => {
-    mockFetch(() =>
-      jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] })),
-    );
+    mockFetch((url) => {
+      if (url.pathname === '/masterlist/dashboard/metrics') {
+        return jsonResponse(
+          makeDashboardMetrics({
+            total_entries: 0,
+            verifiable_pending: 0,
+            verified_or_processed: 0,
+            not_verifiable: 0,
+            pending_verification: 0,
+          }),
+        );
+      }
+      return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
+    });
     renderApp('/');
 
     expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
     expect(statValue('Total upload batches')).toBe('0');
     expect(statValue('Completed uploads')).toBe('0');
     expect(statValue('Failed uploads')).toBe('0');
-    expect(statValue('Pending verification')).toBe('0');
+    expect(statValue('Rows uploaded')).toBe('0');
+    expect(statValue('Ready to verify')).toBe('0');
+    expect(statValue('Cannot be verified yet')).toBe('0');
     expect(statValue('Pending SME reviews')).toBe('0');
     expect(statValue('Approved corrections')).toBe('0');
   });
@@ -167,8 +207,8 @@ describe('Dashboard', () => {
           }),
         );
       }
-      if (url.pathname === '/masterlist/batches/batch-1') {
-        return jsonResponse(makeBatch());
+      if (url.pathname === '/masterlist/dashboard/metrics') {
+        return jsonResponse(makeDashboardMetrics());
       }
       if (url.pathname === '/masterlist/batches/batch-1/proposals') {
         return proposalResponse(0);

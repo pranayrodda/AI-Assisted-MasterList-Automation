@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field as PydanticField, field_validator, model_v
 from pymongo.errors import PyMongoError
 
 from .config import Settings, get_settings
+from .discovery_report import build_discovery_report
 from .export_service import (
     ExportError,
     create_batch_export,
@@ -41,6 +42,14 @@ from .masterlist_analyzer import (
     SYNTHETIC_DATABASE,
     generate_gap_report,
 )
+from .masterlist_discovery import (
+    DISCOVERY_JOB_COLLECTION,
+    DiscoveryError,
+    build_discovery_job,
+    ensure_discovery_indexes,
+    parse_discovery_upload,
+    public_discovery,
+)
 from .masterlist_suggestions import generate_suggestion_report
 from .masterlist_uploads import (
     MAX_UPLOAD_BYTES,
@@ -54,7 +63,11 @@ from .masterlist_upload_store import (
     ensure_upload_indexes,
     persist_uploaded_rows,
 )
-from .proposal_service import analyze_batch_proposals, list_batch_proposals
+from .proposal_service import (
+    PROPOSAL_COLLECTION,
+    analyze_batch_proposals,
+    list_batch_proposals,
+)
 from .review_service import (
     ReviewError,
     decide_proposal,
@@ -69,6 +82,10 @@ from .source_fetch_service import (
     create_fetch_job,
     ensure_source_indexes,
     run_source_fetch_job,
+)
+from .verification_readiness import (
+    compute_verification_breakdown,
+    legacy_pending_verification_count,
 )
 
 logging.basicConfig(
@@ -529,17 +546,36 @@ def get_masterlist_batch(batch_id: str) -> dict[str, Any]:
             )
         entries = database[UPLOAD_ENTRIES_COLLECTION]
         verification_summary: dict[str, int] = {}
-        for entry in entries.find(
-            {"batch_id": batch_id},
-            {"_id": 0, "verification_status": 1},
-        ):
+        entry_rows = list(
+            entries.find(
+                {"batch_id": batch_id},
+                {
+                    "_id": 1,
+                    "batch_id": 1,
+                    "row_number": 1,
+                    "list_type": 1,
+                    "source_url": 1,
+                    "verification_status": 1,
+                },
+            )
+        )
+        for entry in entry_rows:
             verification_status = entry.get("verification_status", "unknown")
             verification_summary[verification_status] = (
                 verification_summary.get(verification_status, 0) + 1
             )
+        processed_ids = _processed_entry_ids(database, batch_id)
         result = _public_batch(batch)
-        result["total_entries"] = entries.count_documents({"batch_id": batch_id})
+        result["total_entries"] = len(entry_rows)
+        # Retained for backward compatibility. Raw verification_status values
+        # are stored entry state and are not a verification-readiness metric;
+        # use ``verification_breakdown`` instead.
         result["verification_status_summary"] = verification_summary
+        result["verification_breakdown"] = compute_verification_breakdown(
+            entry_rows,
+            get_settings(),
+            processed_entry_ids=processed_ids,
+        )
         return result
     except HTTPException:
         raise
@@ -548,6 +584,74 @@ def get_masterlist_batch(batch_id: str) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MasterList batch is unavailable.",
+        ) from exc
+
+
+def _processed_entry_ids(database: Any, batch_id: str) -> set[str]:
+    processed: set[str] = set()
+    for proposal in database[PROPOSAL_COLLECTION].find(
+        {"batch_id": batch_id},
+        {"_id": 0, "uploaded_entry_id": 1},
+    ):
+        entry_id = proposal.get("uploaded_entry_id")
+        if entry_id:
+            processed.add(str(entry_id))
+    return processed
+
+
+@app.get("/masterlist/dashboard/metrics", tags=["masterlist"])
+@app.get("/masterlist/metrics", tags=["masterlist"], include_in_schema=False)
+def get_masterlist_dashboard_metrics() -> dict[str, Any]:
+    try:
+        database = _local_upload_database()
+        settings = get_settings()
+        entry_rows: list[dict[str, Any]] = []
+        processed_ids: set[str] = set()
+        completed_batches = list(
+            database[UPLOAD_BATCH_COLLECTION].find(
+                {"processing_status": "completed"},
+                {"_id": 0, "batch_id": 1},
+            )
+        )
+        for batch in completed_batches:
+            batch_id = batch.get("batch_id")
+            if not batch_id:
+                continue
+            entry_rows.extend(
+                database[UPLOAD_ENTRIES_COLLECTION].find(
+                    {"batch_id": batch_id},
+                    {
+                        "_id": 1,
+                        "batch_id": 1,
+                        "row_number": 1,
+                        "list_type": 1,
+                        "source_url": 1,
+                        "verification_status": 1,
+                    },
+                )
+            )
+            processed_ids.update(_processed_entry_ids(database, batch_id))
+        breakdown = compute_verification_breakdown(
+            entry_rows,
+            settings,
+            processed_entry_ids=processed_ids,
+        )
+        # Deprecated: kept only for backward compatibility with the old
+        # "Pending verification" card. It counts raw verification_status ==
+        # "pending" rows, which is not verifiable work. Use
+        # ``verifiable_pending`` instead.
+        breakdown["pending_verification"] = legacy_pending_verification_count(
+            entry_rows
+        )
+        return breakdown
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not compute MasterList dashboard metrics (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList dashboard metrics are unavailable.",
         ) from exc
 
 
@@ -1038,3 +1142,132 @@ def download_masterlist_export(export_id: str) -> Response:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MasterList export download is unavailable.",
         ) from exc
+
+
+@app.post(
+    "/masterlist/discovery/upload",
+    status_code=status.HTTP_201_CREATED,
+    tags=["masterlist"],
+)
+async def upload_masterlist_discovery(
+    file: UploadFile = File(...),
+    category: str | None = Form(default=None),
+    field_name: str | None = Form(default=None),
+) -> JSONResponse:
+    filename = safe_upload_filename(file.filename)
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    await file.close()
+    parsed = parse_discovery_upload(
+        filename,
+        content,
+        category=category,
+        field_name=field_name,
+    )
+    if parsed.validation_errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "message": "Analyst export validation failed.",
+                "validation_errors": parsed.validation_errors,
+            },
+        )
+    try:
+        database = _local_upload_database()
+        ensure_discovery_indexes(database)
+        job = build_discovery_job(
+            parsed,
+            get_settings(),
+            filename=filename,
+            content_hash=sha256(content).hexdigest(),
+        )
+        database[DISCOVERY_JOB_COLLECTION].insert_one(job)
+    except DiscoveryError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except (PyMongoError, InvalidDocument, ValueError, OSError) as exc:
+        logger.error(
+            "MasterList discovery upload failed (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList discovery is unavailable.",
+        ) from exc
+    return JSONResponse(
+        status_code=status.HTTP_201_CREATED,
+        content=jsonable_encoder(public_discovery(job)),
+    )
+
+
+@app.get("/masterlist/discovery/{discovery_id}", tags=["masterlist"])
+def get_masterlist_discovery(discovery_id: str) -> dict[str, Any]:
+    try:
+        job = _local_upload_database()[DISCOVERY_JOB_COLLECTION].find_one(
+            {"discovery_id": discovery_id}
+        )
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not read MasterList discovery job (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList discovery is unavailable.",
+        ) from exc
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="MasterList discovery job was not found.",
+        )
+    return public_discovery(job)
+
+
+@app.get(
+    "/masterlist/discovery/{discovery_id}/download",
+    tags=["masterlist"],
+)
+def download_masterlist_discovery(discovery_id: str) -> Response:
+    try:
+        job = _local_upload_database()[DISCOVERY_JOB_COLLECTION].find_one(
+            {"discovery_id": discovery_id}
+        )
+        if not job:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="MasterList discovery job was not found.",
+            )
+        if job.get("status") != "completed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Discovery report is available only for completed jobs.",
+            )
+        content = build_discovery_report(job)
+    except DiscoveryError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "MasterList discovery download failed (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList discovery report is unavailable.",
+        ) from exc
+    return Response(
+        content=content,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="masterlist_discovery_{discovery_id}.xlsx"'
+            ),
+        },
+    )

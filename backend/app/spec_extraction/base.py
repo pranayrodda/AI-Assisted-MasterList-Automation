@@ -128,6 +128,19 @@ def get_extractor(
     return None
 
 
+def supported_list_types() -> tuple[str, ...]:
+    """List types supported by at least one registered extractor."""
+    return tuple(
+        sorted(
+            {
+                list_type
+                for extractor in _REGISTERED_EXTRACTORS
+                for list_type in extractor.list_types
+            }
+        )
+    )
+
+
 def validate_attribute_evidence(
     snapshot_text: str,
     evidence: AttributeEvidence,
@@ -194,5 +207,6 @@ __all__ = [
     "register_extractor",
     "registered_extractors",
     "run_extractor",
+    "supported_list_types",
     "validate_attribute_evidence",
 ]

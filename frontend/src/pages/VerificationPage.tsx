@@ -3,9 +3,14 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ErrorAlert } from '../components/common/ErrorAlert';
 import { Notice, PageHeader } from '../components/common/PageHeader';
 import { StatusBadge, statusTone } from '../components/common/StatusBadge';
+import {
+  VerificationBreakdownSummary,
+  hasVerifiableRows,
+  verificationUnavailableExplanation,
+} from '../components/common/VerificationBreakdown';
 import { errorMessage } from '../services/api';
 import { masterlistApi } from '../services/masterlistApi';
-import type { AnalysisResponse, FetchJob } from '../types/masterlist';
+import type { AnalysisResponse, BatchDetail, FetchJob } from '../types/masterlist';
 import { formatDateTime, humanizeStatus } from '../utils/format';
 
 const POLL_INTERVAL_MS = 1500;
@@ -24,6 +29,7 @@ export function VerificationPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [batch, setBatch] = useState<BatchDetail | null>(null);
 
   const setJobId = useCallback(
     (jobId: string) => {
@@ -34,6 +40,22 @@ export function VerificationPage() {
     },
     [searchParams, setSearchParams],
   );
+
+  useEffect(() => {
+    if (!batchId) return;
+    let cancelled = false;
+    masterlistApi
+      .getBatch(batchId)
+      .then((result) => {
+        if (!cancelled) setBatch(result);
+      })
+      .catch(() => {
+        if (!cancelled) setBatch(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [batchId]);
 
   useEffect(() => {
     if (!jobIdFromUrl) {
@@ -132,6 +154,12 @@ export function VerificationPage() {
   const percent = totalSources > 0 ? Math.min(100, Math.round((progressed / totalSources) * 100)) : 0;
   const isActive = job ? ACTIVE_JOB_STATUSES.has(job.status) : false;
   const errorEntries = Object.entries(job?.error_summary ?? {});
+  const breakdown = batch?.verification_breakdown;
+  const canStartVerification = hasVerifiableRows(breakdown);
+  const unavailableExplanation =
+    breakdown && !canStartVerification
+      ? verificationUnavailableExplanation(breakdown)
+      : null;
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -152,6 +180,11 @@ export function VerificationPage() {
           <p className="mt-1 text-sm text-slate-500">
             Uses source URLs from uploaded entries. URLs outside the configured official-domain allowlist are rejected safely.
           </p>
+          {unavailableExplanation ? (
+            <div className="mt-4">
+              <Notice tone="warning">{unavailableExplanation}</Notice>
+            </div>
+          ) : null}
           <div className="mt-4 flex flex-wrap items-center gap-4">
             <label className="inline-flex items-center gap-2 text-sm text-slate-700">
               <input
@@ -166,13 +199,27 @@ export function VerificationPage() {
               type="button"
               className="btn btn-primary"
               onClick={startVerification}
-              disabled={starting || isActive}
+              disabled={starting || isActive || !canStartVerification}
             >
               {starting ? 'Queueing…' : isActive ? 'Verification in progress' : 'Start source verification'}
             </button>
           </div>
           {error ? <div className="mt-4"><ErrorAlert message={error} onRetry={startVerification} /></div> : null}
         </section>
+
+        {breakdown ? (
+          <section className="card card-body" aria-labelledby="verification-breakdown-heading">
+            <h2 id="verification-breakdown-heading" className="text-base font-semibold text-slate-900">
+              Verification breakdown
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Per-entry readiness for {batch?.filename ?? 'this batch'}.
+            </p>
+            <div className="mt-4">
+              <VerificationBreakdownSummary breakdown={breakdown} />
+            </div>
+          </section>
+        ) : null}
 
         {loadingJob && !job ? (
           <div className="card card-body text-sm text-slate-500">Loading fetch job…</div>

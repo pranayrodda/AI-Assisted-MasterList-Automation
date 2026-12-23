@@ -41,6 +41,10 @@ _LIST_TYPES = {
     "serveroem": "OEM server",
     "gpu": "GPU",
     "gpumodel": "GPU",
+    "os": "OS",
+    "osdata": "OS",
+    "operatingsystem": "OS",
+    "operatingsystems": "OS",
 }
 
 _REQUIRED_HEADER_GROUPS: dict[str, dict[str, tuple[str, ...]]] = {
@@ -64,6 +68,13 @@ _REQUIRED_HEADER_GROUPS: dict[str, dict[str, tuple[str, ...]]] = {
         "GPUModel": ("gpumodel", "model"),
         "Manufacturer": ("gpumanufacturer", "manufacturer", "vendor"),
     },
+    "OS": {
+        "CanonicalValue": (
+            "canonicalvalueenum",
+            "canonicalvalue",
+            "oscanonicalvalue",
+        ),
+    },
 }
 
 _PRODUCT_IDENTIFIER_GROUPS = {
@@ -71,6 +82,7 @@ _PRODUCT_IDENTIFIER_GROUPS = {
     "Cloud instance": (("instancetype",),),
     "OEM server": (("model",),),
     "GPU": (("gpumodel", "model"),),
+    "OS": (("canonicalvalueenum", "canonicalvalue", "oscanonicalvalue"),),
 }
 _SOURCE_URL_HEADERS = {
     "sourceurl",

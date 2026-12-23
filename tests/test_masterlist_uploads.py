@@ -248,6 +248,11 @@ def _json_file(list_type: str, row: dict) -> bytes:
             {"GPUModel": "MI300X", "Manufacturer": "AMD"},
             "MI300X",
         ),
+        (
+            "OS",
+            {"Canonical Value (Enum)": "RHEL 9.4"},
+            "RHEL 9.4",
+        ),
     ],
 )
 def test_json_upload_supports_each_masterlist_type(
@@ -362,6 +367,55 @@ def test_json_entry_preserves_original_nested_values_and_field_names(
     assert entry["row_number"] == 1
     assert entry["batch_id"] == response.json()["batch_id"]
     assert isinstance(entry["uploaded_at"], datetime)
+
+
+def test_os_xlsx_is_auto_detected_and_accepted(
+    mongo_client: FakeMongoClient,
+) -> None:
+    content = _xlsx_bytes(
+        "Sheet1",
+        [
+            ["Canonical Value (Enum)"],
+            ["RHEL 10.2"],
+            ["RHEL 9.8"],
+        ],
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/masterlist/upload",
+            files={"file": ("OS_data.xlsx", content)},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["list_type"] == "OS"
+    assert body["row_count"] == 2
+    assert body["product_identifiers"] == ["RHEL 10.2", "RHEL 9.8"]
+    assert body["validation_errors"] == []
+    entries = mongo_client.database[UPLOAD_ENTRIES_COLLECTION].inserted
+    assert [entry["product_key"] for entry in entries] == ["RHEL 10.2", "RHEL 9.8"]
+
+
+def test_cpu_xlsx_with_os_column_is_still_auto_detected(
+    mongo_client: FakeMongoClient,
+) -> None:
+    content = _xlsx_bytes(
+        "Sheet1",
+        [
+            ["CPUModel", "Family", "Model", "CPUManufacturer", "OS"],
+            ["AMD EPYC 9654", "Genoa", "EPYC 9004", "AMD", "RHEL 9.4"],
+        ],
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/masterlist/upload",
+            files={"file": ("cpu.xlsx", content)},
+        )
+
+    assert response.status_code == 201
+    assert response.json()["list_type"] == "CPU"
 
 
 def test_xlsx_missing_required_headers_is_rejected(
