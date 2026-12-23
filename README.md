@@ -174,6 +174,8 @@ Requirements: Node.js 18+ with npm (use WSL or a shell where `node` and `npm` ar
 
 In local development the Vite server proxies `/masterlist` and `/health` to `http://127.0.0.1:8000` (override with `VITE_API_PROXY_TARGET`). Leave `VITE_API_BASE_URL` unset for the dev proxy. The FastAPI app has no CORS middleware, so setting `VITE_API_BASE_URL` only works when the frontend and API are served from the same origin or behind a reverse proxy. No credentials, AI keys, production URLs, or direct MongoDB access are used by the frontend.
 
+The dev proxy target is resolved from wherever Vite runs. When the app is run from WSL against a backend started on Windows, the backend must listen on an interface WSL can reach (a backend bound to `127.0.0.1` on Windows is not reachable from WSL) and `VITE_API_PROXY_TARGET` must point at it; otherwise every API call returns `500` and the dashboard shows an `Internal Server Error` alert. `vite.config.ts` enables polling file watching because native file-system events are unreliable when the repository lives on a Windows drive mounted in WSL; restart `npm run dev` after editing `vite.config.ts`.
+
 Other useful commands, from `frontend/`:
 
 ```powershell

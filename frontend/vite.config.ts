@@ -7,6 +7,10 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    // The repository is often served from a Windows drive (/mnt/c) inside WSL,
+    // where native file-system events are unreliable. Polling keeps the dev
+    // server from serving stale modules after source edits.
+    watch: { usePolling: true, interval: 300 },
     proxy: {
       '/masterlist': { target: proxyTarget, changeOrigin: true },
       '/health': { target: proxyTarget, changeOrigin: true },
