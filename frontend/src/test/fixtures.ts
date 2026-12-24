@@ -17,6 +17,14 @@ import type {
   VerificationBreakdown,
 } from '../types/masterlist';
 import type { DiscoveryJob } from '../types/discovery';
+import type {
+  CatalogFinding,
+  CatalogRecallGap,
+  CatalogRun,
+  CatalogRunMetrics,
+  SourceRegistryRow,
+  SourceRegistrySummary,
+} from '../types/catalog';
 
 const TS = '2026-01-15T10:00:00.000Z';
 
@@ -44,6 +52,7 @@ export function makeDashboardMetrics(
   return {
     ...makeVerificationBreakdown(),
     pending_verification: 1,
+    latest_run: null,
     ...overrides,
   };
 }
@@ -372,6 +381,132 @@ export function makeDiscoveryJob(overrides: Partial<DiscoveryJob> = {}): Discove
     total_affected_frequency: 12,
     report_reference: 'discovery_report:disc-1',
     report_download_url: '/masterlist/discovery/disc-1/download',
+    ...overrides,
+  };
+}
+
+
+export function makeCatalogRunMetrics(
+  overrides: Partial<CatalogRunMetrics> = {},
+): CatalogRunMetrics {
+  return {
+    run_id: 'run-abc123',
+    report_version: 'catalog-change-report-v1',
+    products_discovered: 134,
+    matched_to_existing: 128,
+    existing_verified: 511,
+    existing_changed: 1,
+    new_product_proposals: 6,
+    unverifiable: 0,
+    unverifiable_products: 0,
+    findings: 518,
+    reference_entries_total: 163,
+    reference_entries_matched: 128,
+    recall: 0.785276,
+    recall_display: '128/163 (78.53%)',
+    recall_gaps: 35,
+    recall_gap_not_in_configured_catalogs: 34,
+    recall_gap_possible_naming_mismatch: 1,
+    recall_gap_catalog_fetch_failed: 0,
+    ...overrides,
+  };
+}
+
+export function makeCatalogRun(overrides: Partial<CatalogRun> = {}): CatalogRun {
+  return {
+    run_id: 'run-abc123',
+    started_at: TS,
+    finished_at: TS,
+    metrics: makeCatalogRunMetrics(),
+    config: { catalog_urls: ['https://www.amd.com/catalog.html'], refresh: false, limit_products: null, user_agent: 'MasterList-Catalog-Discovery/1.0 (+contact: masterlist-automation@example.invalid)' },
+    report_sha256: 'a2ae504ec069fe6a355d2eb79f5cab777429d9c6c8385979ea546b6ef545f167',
+    report_path: 'reports/catalog_change_report.xlsx',
+    report_available: true,
+    recall_gaps: [makeCatalogRecallGap()],
+    created_at: TS,
+    ...overrides,
+  };
+}
+
+export function makeCatalogFinding(
+  overrides: Partial<CatalogFinding> = {},
+): CatalogFinding {
+  return {
+    category: 'existing_verified',
+    list_type: 'CPU',
+    model: 'AMD EPYC 9654',
+    field: 'core_count',
+    old_value: '64',
+    new_value: '64',
+    source_url: 'https://www.amd.com/en/products/processors/server/epyc/9004/amd-epyc-9654',
+    evidence_snippet: '# of CPU Cores\n64',
+    snapshot_hash: 'abc123',
+    run_id: 'run-abc123',
+    reason: 'values_match',
+    candidate_suggestions: [],
+    ...overrides,
+  };
+}
+
+export function makeCatalogRecallGap(
+  overrides: Partial<CatalogRecallGap> = {},
+): CatalogRecallGap {
+  return {
+    list_type: 'CPU',
+    model: 'AMD EPYC 7281',
+    source_url: 'https://www.amd.com/en/products/processors/server/epyc/7001/amd-epyc-7281',
+    batch_id: 'batch-1',
+    row_number: 12,
+    reason: 'not_in_configured_catalogs',
+    candidate_suggestion: '',
+    run_id: 'run-abc123',
+    ...overrides,
+  };
+}
+
+export function makeRegistrySummary(
+  overrides: Partial<SourceRegistrySummary> = {},
+): SourceRegistrySummary {
+  return {
+    total: 2,
+    allowlisted: 1,
+    blocked: 1,
+    by_kind: { product: 1, catalog: 1, announcement: 0 },
+    by_status: { active: 1, blocked: 1 },
+    by_list_type: { CPU: 2 },
+    by_domain: { 'amd.com': 1, 'www.techpowerup.com': 1 },
+    by_extractor: { amd_cpu: 1, none: 1 },
+    by_block_reason: { domain_not_allowed: 1 },
+    sources: [makeRegistryRow(), makeRegistryRow({
+      url: 'https://www.techpowerup.com/cpu-specs/',
+      domain: 'www.techpowerup.com',
+      hostname: 'www.techpowerup.com',
+      kind: 'catalog',
+      allowlisted: false,
+      extractor: null,
+      status: 'blocked',
+      block_reason: 'domain_not_allowed',
+    })],
+    sources_limit: 200,
+    sources_offset: 0,
+    ...overrides,
+  };
+}
+
+export function makeRegistryRow(
+  overrides: Partial<SourceRegistryRow> = {},
+): SourceRegistryRow {
+  return {
+    url: 'https://www.amd.com/en/products/processors/server/epyc/9004/amd-epyc-9654',
+    domain: 'amd.com',
+    hostname: 'www.amd.com',
+    kind: 'product',
+    list_type: 'CPU',
+    allowlisted: true,
+    extractor: 'amd_cpu',
+    added_from: 'uploaded_reference_list:reference.xlsx',
+    status: 'active',
+    block_reason: null,
     ...overrides,
   };
 }

@@ -4,6 +4,27 @@ import { useReviewer } from '../../hooks/ReviewerContext';
 
 const navGroups = [
   {
+    label: 'Catalog Discovery',
+    items: [
+      {
+        to: '/catalog-report',
+        label: 'Catalog Report',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 17h6M9 13h6M9 9h2m-7 12h14a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z" />
+        ),
+      },
+      {
+        to: '/source-registry',
+        label: 'Source Registry',
+        end: true,
+        icon: (
+          <path strokeLinecap="round" strokeLinejoin="round" d="M4 7c0-1.66 3.58-3 8-3s8 1.34 8 3-3.58 3-8 3-8-1.34-8-3Zm0 0v10c0 1.66 3.58 3 8 3s8-1.34 8-3V7" />
+        ),
+      },
+    ],
+  },
+  {
     label: 'Primary workflow',
     items: [
       {
@@ -16,7 +37,7 @@ const navGroups = [
       },
       {
         to: '/discover',
-        label: 'Discover Entries',
+        label: 'Discover Entries (analyst upload)',
         end: true,
         icon: (
           <path strokeLinecap="round" strokeLinejoin="round" d="m21 21-4.35-4.35M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z" />
@@ -102,6 +123,8 @@ const navGroups = [
 
 function pageTitle(pathname: string): string {
   if (pathname === '/') return 'Dashboard';
+  if (pathname === '/catalog-report') return 'Catalog Report';
+  if (pathname === '/source-registry') return 'Source Registry';
   if (pathname === '/discover') return 'Discover MasterList Entries';
   if (pathname === '/discover/history') return 'Discovery History';
   if (/^\/discover\/[^/]+/.test(pathname)) return 'Discovery Results';

@@ -24,6 +24,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field as PydanticField, field_validator, model_validator
 from pymongo.errors import PyMongoError
 
+from .catalog_comparison import CATEGORY_ORDER
+from .catalog_run_store import (
+    CatalogRunError,
+    get_catalog_run,
+    latest_catalog_run,
+    list_catalog_findings,
+    list_catalog_recall_gaps,
+    list_catalog_runs,
+    read_catalog_report_download,
+)
 from .config import Settings, get_settings
 from .discovery_report import build_discovery_report
 from .export_service import (
@@ -75,6 +85,10 @@ from .review_service import (
     get_proposal_history,
     list_batch_decisions,
     list_review_groups,
+)
+from .source_registry import (
+    SOURCE_REGISTRY_COLLECTION,
+    summarize_registry_documents,
 )
 from .source_fetch_service import (
     FETCH_JOB_COLLECTION,
@@ -643,6 +657,9 @@ def get_masterlist_dashboard_metrics() -> dict[str, Any]:
         breakdown["pending_verification"] = legacy_pending_verification_count(
             entry_rows
         )
+        # Task 9B: latest persisted catalog discovery run, or null when no
+        # run exists yet. Every discovery number in the UI comes from here.
+        breakdown["latest_run"] = latest_catalog_run(database)
         return breakdown
     except (PyMongoError, ValueError) as exc:
         logger.error(
@@ -1141,6 +1158,220 @@ def download_masterlist_export(export_id: str) -> Response:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="MasterList export download is unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/catalog/runs", tags=["masterlist"])
+def list_masterlist_catalog_runs(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Read-only: persisted catalog discovery runs, newest first."""
+    try:
+        database = _local_upload_database()
+        runs, total = list_catalog_runs(database, limit=limit, offset=offset)
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "runs": runs,
+        }
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not list catalog runs (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog runs are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/catalog/runs/{run_id}", tags=["masterlist"])
+def get_masterlist_catalog_run(run_id: str) -> dict[str, Any]:
+    """Read-only: one catalog run with its metrics and configuration."""
+    try:
+        database = _local_upload_database()
+        run = get_catalog_run(database, run_id)
+        if run is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Catalog run was not found.",
+            )
+        return run
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not read catalog run (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog runs are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/catalog/runs/{run_id}/findings", tags=["masterlist"])
+def list_masterlist_catalog_findings(
+    run_id: str,
+    category: str | None = Query(default=None, min_length=1, max_length=50),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    """Read-only: findings of one catalog run, optionally by category."""
+    if category is not None and category not in CATEGORY_ORDER:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "message": "Unknown finding category.",
+                "allowed": list(CATEGORY_ORDER),
+            },
+        )
+    try:
+        database = _local_upload_database()
+        if get_catalog_run(database, run_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Catalog run was not found.",
+            )
+        rows, total = list_catalog_findings(
+            database,
+            run_id,
+            category=category,
+            page=page,
+            page_size=page_size,
+        )
+        return {
+            "run_id": run_id,
+            "category": category,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "findings": rows,
+        }
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not list catalog findings (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog findings are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/catalog/runs/{run_id}/recall-gaps", tags=["masterlist"])
+def list_masterlist_catalog_recall_gaps(run_id: str) -> dict[str, Any]:
+    """Read-only: unmatched amd.com reference entries with a reason each."""
+    try:
+        database = _local_upload_database()
+        gaps = list_catalog_recall_gaps(database, run_id)
+        return {
+            "run_id": run_id,
+            "total": len(gaps),
+            "recall_gaps": gaps,
+        }
+    except CatalogRunError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not list catalog recall gaps (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog recall gaps are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/catalog/runs/{run_id}/download", tags=["masterlist"])
+def download_masterlist_catalog_report(run_id: str) -> Response:
+    """Read-only: the stored XLSX report for a run, with its sha256."""
+    try:
+        database = _local_upload_database()
+        content, digest = read_catalog_report_download(database, run_id)
+        filename = f"catalog_change_report_{run_id}.xlsx"
+        return Response(
+            content=content,
+            media_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            ),
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Report-SHA256": digest,
+            },
+        )
+    except CatalogRunError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=exc.detail,
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not read catalog report download (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog report download is unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/registry/summary", tags=["masterlist"])
+def get_masterlist_registry_summary(
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Read-only: source registry totals, breakdowns, and source rows."""
+    try:
+        database = _local_upload_database()
+        registry = database[SOURCE_REGISTRY_COLLECTION]
+        summary = summarize_registry_documents(list(registry.find({})))
+        sources = [
+            {
+                key: value
+                for key, value in document.items()
+                if key not in {"_id", "registry_id"}
+            }
+            for document in registry.find({})
+            .sort(
+                [
+                    ("domain", 1),
+                    ("kind", 1),
+                    ("url", 1),
+                    ("list_type", 1),
+                ]
+            )
+            .skip(offset)
+            .limit(limit)
+        ]
+        summary["sources"] = sources
+        summary["sources_limit"] = limit
+        summary["sources_offset"] = offset
+        return summary
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not summarize source registry (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Source registry summary is unavailable.",
         ) from exc
 
 

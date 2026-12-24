@@ -4,6 +4,7 @@ import { ReviewerProvider } from './hooks/ReviewerContext';
 import { AuditPage } from './pages/AuditPage';
 import { BatchDetailsPage } from './pages/BatchDetailsPage';
 import { BatchesPage } from './pages/BatchesPage';
+import { CatalogReportPage } from './pages/CatalogReportPage';
 import { Dashboard } from './pages/Dashboard';
 import { DiscoverEntriesPage } from './pages/DiscoverEntriesPage';
 import { DiscoveryHistoryPage } from './pages/DiscoveryHistoryPage';
@@ -12,6 +13,7 @@ import { ExportPage } from './pages/ExportPage';
 import { ProposalsPage } from './pages/ProposalsPage';
 import { ReferenceBaselinePage } from './pages/ReferenceBaselinePage';
 import { ReviewPage } from './pages/ReviewPage';
+import { SourceRegistryPage } from './pages/SourceRegistryPage';
 import { UploadPage } from './pages/UploadPage';
 import { VerificationPage } from './pages/VerificationPage';
 import { WorkspacePickerPage } from './pages/WorkspacePickerPage';
@@ -21,6 +23,8 @@ export function AppRoutes() {
     <AppLayout>
       <Routes>
         <Route path="/" element={<Dashboard />} />
+        <Route path="/catalog-report" element={<CatalogReportPage />} />
+        <Route path="/source-registry" element={<SourceRegistryPage />} />
         <Route path="/discover" element={<DiscoverEntriesPage />} />
         <Route path="/discover/history" element={<DiscoveryHistoryPage />} />
         <Route path="/discover/:discoveryId" element={<DiscoveryResultsPage />} />

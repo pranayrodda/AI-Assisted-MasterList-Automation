@@ -4,6 +4,25 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 
+DEFAULT_AMD_EPYC_CATALOG_URLS = ",".join(
+    "https://www.amd.com/en/products/processors/server/epyc/"
+    f"{series}-series.html"
+    for series in ("4004", "4005", "7002", "7003", "8004", "8005", "9004", "9005")
+)
+
+CATALOG_TOOL_NAME = "MasterList-Catalog-Discovery"
+CATALOG_TOOL_VERSION = "1.0"
+DEFAULT_CATALOG_CONTACT_ADDRESS = "masterlist-automation@example.invalid"
+
+
+def default_catalog_user_agent(contact_address: str) -> str:
+    """Honest tool identifier: tool name, version, and a contact address."""
+    contact = (contact_address or "").strip()
+    if contact:
+        return f"{CATALOG_TOOL_NAME}/{CATALOG_TOOL_VERSION} (+contact: {contact})"
+    return f"{CATALOG_TOOL_NAME}/{CATALOG_TOOL_VERSION}"
+
+
 class Settings(BaseModel):
     mongodb_uri: str = "mongodb://localhost:27017"
     mongodb_database: str = "amd_ai_data_hygiene"
@@ -23,6 +42,11 @@ class Settings(BaseModel):
     source_fetch_rate_limit_seconds: float = Field(default=1.0, ge=0, le=60)
     source_fetch_cache_ttl_seconds: int = Field(default=86400, ge=0)
     source_fetch_user_agent: str = "AMD-MasterList-EvidenceBot/1.0"
+    catalog_contact_address: str = DEFAULT_CATALOG_CONTACT_ADDRESS
+    catalog_user_agent: str = default_catalog_user_agent(
+        DEFAULT_CATALOG_CONTACT_ADDRESS
+    )
+    amd_epyc_catalog_urls: str = DEFAULT_AMD_EPYC_CATALOG_URLS
     export_directory: str = str(
         Path.home() / ".amd_masterlist_automation" / "exports"
     )
@@ -77,6 +101,23 @@ def get_settings() -> Settings:
         source_fetch_user_agent=os.getenv(
             "SOURCE_FETCH_USER_AGENT",
             "AMD-MasterList-EvidenceBot/1.0",
+        ),
+        catalog_contact_address=os.getenv(
+            "CATALOG_CONTACT_ADDRESS",
+            DEFAULT_CATALOG_CONTACT_ADDRESS,
+        ),
+        catalog_user_agent=(
+            os.getenv("CATALOG_USER_AGENT", "").strip()
+            or default_catalog_user_agent(
+                os.getenv(
+                    "CATALOG_CONTACT_ADDRESS",
+                    DEFAULT_CATALOG_CONTACT_ADDRESS,
+                )
+            )
+        ),
+        amd_epyc_catalog_urls=os.getenv(
+            "AMD_EPYC_CATALOG_URLS",
+            DEFAULT_AMD_EPYC_CATALOG_URLS,
         ),
         export_directory=os.getenv(
             "MASTERLIST_EXPORT_DIR",

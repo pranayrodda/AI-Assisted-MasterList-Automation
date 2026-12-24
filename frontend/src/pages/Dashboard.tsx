@@ -7,9 +7,7 @@ import { PageHeader, Notice, StatCard } from '../components/common/PageHeader';
 import { StatusBadge, statusTone } from '../components/common/StatusBadge';
 import { VerificationReasonList } from '../components/common/VerificationBreakdown';
 import { errorMessage } from '../services/api';
-import { getRecentDiscovery } from '../services/discoverySession';
 import { masterlistApi } from '../services/masterlistApi';
-import type { DiscoveryJob } from '../types/discovery';
 import type { BatchSummary, DashboardMetrics } from '../types/masterlist';
 import { formatDateTime, humanizeStatus } from '../utils/format';
 
@@ -23,7 +21,6 @@ interface DashboardData {
   metrics: DashboardMetrics | null;
   pendingReviews: number | null;
   approvedCorrections: number | null;
-  discovery: DiscoveryJob | null;
 }
 
 const BREAKDOWN_BATCH_LIMIT = 100;
@@ -36,18 +33,6 @@ async function loadDashboard(): Promise<DashboardData> {
   const total = firstPage.total;
   const completeList = total <= 500 && firstPage.batches.length === total;
 
-  // Discovery has no aggregate endpoint, so only the most recent run from this
-  // session can supply real classification counts.
-  const recent = getRecentDiscovery();
-  let discovery: DiscoveryJob | null = null;
-  if (recent) {
-    try {
-      discovery = await masterlistApi.getDiscovery(recent.discovery_id);
-    } catch {
-      discovery = null;
-    }
-  }
-
   if (!completeList) {
     return {
       total,
@@ -59,7 +44,6 @@ async function loadDashboard(): Promise<DashboardData> {
       metrics,
       pendingReviews: null,
       approvedCorrections: null,
-      discovery,
     };
   }
 
@@ -78,7 +62,6 @@ async function loadDashboard(): Promise<DashboardData> {
       metrics,
       pendingReviews: null,
       approvedCorrections: null,
-      discovery,
     };
   }
 
@@ -109,7 +92,6 @@ async function loadDashboard(): Promise<DashboardData> {
     metrics,
     pendingReviews,
     approvedCorrections,
-    discovery,
   };
 }
 
@@ -139,32 +121,21 @@ export function Dashboard() {
     void load();
   }, [load]);
 
-  const discovery = data?.discovery ?? null;
-  const classCount = (name: string): number | null => {
-    if (!discovery) return null;
-    return discovery.classification_counts?.[name] ?? 0;
-  };
-  const existingMatches =
-    discovery === null
-      ? null
-      : (classCount('EXACT_MATCH') ?? 0) + (classCount('NORMALIZED_MATCH') ?? 0);
-  const discoveryHint = discovery
-    ? `From session discovery ${discovery.discovery_id.slice(0, 8)}…`
-    : 'Not available until a discovery runs in this session';
+  const latestRun = data?.metrics?.latest_run ?? null;
 
   return (
     <div>
       <PageHeader
         eyebrow="Overview"
         title="MasterList maintenance dashboard"
-        description="Discover MasterList entries from analyst exports first, then track official-source verification, SME review, and approved-only exports. Every number comes from a real backend response; nothing is fabricated."
+        description="Source-first maintenance: configured official catalogs are discovered and fetched, extracted values are compared with reference entries, differences become proposals, SME review decides, and approved-only changes are exported. Analyst uploads are optional. Every number comes from a real backend response; nothing is computed or invented in the UI."
         actions={
           <>
-            <Link to="/discover" className="btn btn-primary">
-              Discover entries
+            <Link to="/catalog-report" className="btn btn-primary">
+              Catalog report
             </Link>
-            <Link to="/upload" className="btn">
-              Upload reference list
+            <Link to="/source-registry" className="btn">
+              Source registry
             </Link>
             <Link to="/batches" className="btn">
               View batches
@@ -175,67 +146,74 @@ export function Dashboard() {
 
       {error ? <ErrorAlert message={error} onRetry={load} /> : null}
 
-      <section aria-labelledby="discovery-heading">
+      <section aria-labelledby="catalog-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 id="discovery-heading" className="text-lg font-semibold text-slate-900">
-              MasterList discovery
+            <h2 id="catalog-heading" className="text-lg font-semibold text-slate-900">
+              Catalog discovery
             </h2>
             <p className="mt-1 max-w-3xl text-sm text-slate-500">
-              The primary workflow. These cards reflect the most recent discovery run in this session; there is no
-              aggregate discovery API yet, so unavailable totals are shown as not available instead of being invented.
+              Read-only monitoring of the latest catalog discovery run: official sources first, then discovery,
+              comparison, proposals, SME review, and export. This dashboard never triggers fetches and never approves
+              anything.
             </p>
           </div>
-          {discovery ? (
-            <Link to={`/discover/${discovery.discovery_id}`} className="btn">
-              View latest discovery result
+          {latestRun ? (
+            <Link to="/catalog-report" className="btn">
+              Open catalog report
             </Link>
           ) : null}
         </div>
 
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          <StatCard
-            label="Discovery Jobs"
-            value="Not available"
-            loading={loading}
-            hint="No discovery listing or aggregate API yet"
-          />
-          <StatCard
-            label="Existing Matches"
-            value={metricValue(existingMatches)}
-            loading={loading}
-            tone="green"
-            hint={discovery ? 'Exact and normalized reference matches' : discoveryHint}
-          />
-          <StatCard
-            label="Possible Aliases"
-            value={metricValue(classCount('POSSIBLE_ALIAS'))}
-            loading={loading}
-            tone="amber"
-            hint={discovery ? 'Suggestions only; SME review required' : discoveryHint}
-          />
-          <StatCard
-            label="Possible New Entries"
-            value={metricValue(classCount('POSSIBLE_NEW_ENTRY'))}
-            loading={loading}
-            tone="amber"
-            hint={discovery ? 'Provisional; requires official research' : discoveryHint}
-          />
-          <StatCard
-            label="Unresolved Values"
-            value={metricValue(classCount('UNRESOLVED'))}
-            loading={loading}
-            tone="red"
-            hint={discovery ? 'Identity conflicts or insufficient context' : discoveryHint}
-          />
-          <StatCard
-            label="Missing Reference Data"
-            value={metricValue(classCount('NO_REFERENCE_DATA'))}
-            loading={loading}
-            tone="red"
-            hint={discovery ? 'Missing dependency, not evidence of a new product' : discoveryHint}
-          />
-        </div>
+        {loading ? (
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <StatCard label="Products discovered" value="" loading />
+            <StatCard label="Matched to existing" value="" loading />
+            <StatCard label="New product proposals" value="" loading />
+          </div>
+        ) : latestRun ? (
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <StatCard
+              label="Latest run"
+              value={latestRun.run_id}
+              hint={`Started ${formatDateTime(latestRun.started_at)}`}
+            />
+            <StatCard label="Products discovered" value={latestRun.metrics.products_discovered} />
+            <StatCard
+              label="Matched to existing"
+              value={latestRun.metrics.matched_to_existing}
+              tone="green"
+            />
+            <StatCard
+              label="New product proposals"
+              value={latestRun.metrics.new_product_proposals}
+              tone="amber"
+              hint="Proposal only, not verified by an SME"
+            />
+            <StatCard label="Changed" value={latestRun.metrics.existing_changed} tone="amber" />
+            <StatCard label="Unverifiable" value={latestRun.metrics.unverifiable} tone="red" />
+            <StatCard
+              label="Recall"
+              value={latestRun.metrics.recall_display}
+              tone="blue"
+              hint="Matched amd.com reference entries"
+            />
+          </div>
+        ) : error ? null : (
+          <div className="card mt-4">
+            <EmptyState
+              title="No run yet"
+              description={
+                <>
+                  Run the catalog discovery CLI to populate this dashboard:
+                  <code className="mt-2 block rounded bg-slate-100 px-3 py-1.5 text-xs text-slate-700">
+                    python backend/run_catalog_report.py
+                  </code>
+                </>
+              }
+            />
+          </div>
+        )}
       </section>
 
       <section className="mt-8" aria-labelledby="verification-heading">
@@ -365,16 +343,24 @@ export function Dashboard() {
         <section className="space-y-4" aria-labelledby="workflow-heading">
           <div className="card card-body">
             <h2 id="workflow-heading" className="text-base font-semibold text-slate-900">
-              Discovery workflow
+              Source-first workflow
             </h2>
             <ol className="mt-3 space-y-2 text-sm text-slate-600">
-              <li>1. Export distinct values from RStudio.</li>
-              <li>2. Upload the export on Discover Entries and pick a category.</li>
-              <li>3. Review classifications and download the XLSX discovery report.</li>
-              <li>4. Resolve missing reference data before treating values as new.</li>
+              <li>1. Official sources are cataloged and fetched with an honest tool identity.</li>
+              <li>2. Discovered products are extracted and compared with reference entries (deterministic, no LLM).</li>
+              <li>3. Differences become proposals only; SME review decides.</li>
+              <li>4. Approved-only changes are exported locally.</li>
             </ol>
             <p className="mt-3 text-xs text-slate-500">
-              Verification continues under Reference Verification: source fetch, proposals, SME review, and export.
+              Analyst uploads are optional:{' '}
+              <Link to="/discover" className="text-blue-700 hover:text-blue-800">
+                Discover Entries (analyst upload)
+              </Link>{' '}
+              and{' '}
+              <Link to="/upload" className="text-blue-700 hover:text-blue-800">
+                Upload Reference List
+              </Link>{' '}
+              remain available for the reference verification workflow.
             </p>
           </div>
           <Notice tone="warning">

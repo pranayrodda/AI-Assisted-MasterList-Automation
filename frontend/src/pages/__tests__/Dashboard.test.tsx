@@ -1,18 +1,13 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
-import { forgetRecentDiscovery, rememberDiscovery } from '../../services/discoverySession';
+import { describe, expect, it } from 'vitest';
 import {
   makeBatchList,
   makeBatchSummary,
+  makeCatalogRun,
   makeDashboardMetrics,
-  makeDiscoveryJob,
 } from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
-
-afterEach(() => {
-  forgetRecentDiscovery();
-});
 
 function statCardText(label: string): string {
   const labelElement = screen.getByText(label);
@@ -163,31 +158,24 @@ describe('Dashboard', () => {
     expect(statValue('Rows uploaded')).toBe('5');
     expect(statValue('Ready to verify')).toBe('2');
     expect(statValue('Cannot be verified yet')).toBe('2');
-    // 6 discovery cards (no discovery run in this session) + 4 verification
-    // metrics that cannot be derived from the incomplete batch listing.
-    expect(screen.getAllByText('Not available')).toHaveLength(10);
+    // 4 verification metrics cannot be derived from the incomplete batch
+    // listing; the catalog discovery cards show the "No run yet" empty state.
+    expect(screen.getAllByText('Not available')).toHaveLength(4);
+    expect(screen.getByText('No run yet')).toBeInTheDocument();
+    expect(screen.getByText('python backend/run_catalog_report.py')).toBeInTheDocument();
     expect(requestedPaths(fetchMock)).not.toContain('/masterlist/batches/batch-1');
     expect(
       requestedPaths(fetchMock).some((path) => path.startsWith('/masterlist/discovery')),
     ).toBe(false);
   });
 
-  it('fills the discovery cards from the most recent session discovery', async () => {
-    rememberDiscovery({
-      discovery_id: 'disc-1',
-      category: 'CPUModel',
-      filename: 'cpu_model_export.json',
-      created_at: '2026-01-15T10:00:00.000Z',
-    });
+  it('fills the catalog discovery cards from the latest stored run', async () => {
     const fetchMock = mockFetch((url) => {
       if (url.pathname === '/masterlist/batches') {
         return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
       }
       if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(makeDashboardMetrics());
-      }
-      if (url.pathname === '/masterlist/discovery/disc-1') {
-        return jsonResponse(makeDiscoveryJob());
+        return jsonResponse(makeDashboardMetrics({ latest_run: makeCatalogRun() }));
       }
       throw new Error(`Unexpected request ${url.pathname}`);
     });
@@ -195,51 +183,51 @@ describe('Dashboard', () => {
     renderApp('/');
 
     expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
-    expect(requestedPaths(fetchMock)).toContain('/masterlist/discovery/disc-1');
 
-    expect(statValue('Discovery Jobs')).toBe('Not available');
-    expect(statValue('Existing Matches')).toBe('3');
-    expect(statCardText('Existing Matches')).toContain('Exact and normalized reference matches');
-    expect(screen.getByText(/most recent discovery run in this session/)).toBeInTheDocument();
-    expect(statValue('Possible Aliases')).toBe('1');
-    expect(statValue('Possible New Entries')).toBe('0');
-    expect(statValue('Unresolved Values')).toBe('1');
-    expect(statValue('Missing Reference Data')).toBe('0');
-    expect(screen.getByRole('link', { name: 'View latest discovery result' })).toHaveAttribute(
-      'href',
-      '/discover/disc-1',
+    expect(statValue('Latest run')).toBe('run-abc123');
+    expect(statCardText('Latest run')).toContain('Started');
+    expect(statValue('Products discovered')).toBe('134');
+    expect(statValue('Matched to existing')).toBe('128');
+    expect(statValue('New product proposals')).toBe('6');
+    expect(statCardText('New product proposals')).toContain(
+      'Proposal only, not verified by an SME',
     );
+    expect(statValue('Changed')).toBe('1');
+    expect(statValue('Unverifiable')).toBe('0');
+    expect(statValue('Recall')).toBe('128/163 (78.53%)');
+    expect(screen.queryByText('No run yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open catalog report' })).toHaveAttribute(
+      'href',
+      '/catalog-report',
+    );
+    // Read-only monitoring: the dashboard never calls the catalog endpoints.
+    expect(
+      requestedPaths(fetchMock).some((path) => path.startsWith('/masterlist/catalog')),
+    ).toBe(false);
   });
 
-  it('falls back to Not available when the session discovery cannot be loaded', async () => {
-    rememberDiscovery({ discovery_id: 'disc-1', category: 'CPUModel' });
+  it('shows a clear error state instead of zeros when the backend is unavailable', async () => {
     mockFetch((url) => {
-      if (url.pathname === '/masterlist/batches') {
-        return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
-      }
-      if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(
-          makeDashboardMetrics({ total_entries: 5, verifiable_pending: 2, not_verifiable: 2 }),
-        );
-      }
-      if (url.pathname === '/masterlist/discovery/disc-1') {
-        return jsonResponse({ detail: 'Discovery result is unavailable.' }, { status: 503 });
+      if (
+        url.pathname === '/masterlist/batches' ||
+        url.pathname === '/masterlist/dashboard/metrics'
+      ) {
+        return jsonResponse({ detail: 'Backend is unavailable.' }, { status: 503 });
       }
       throw new Error(`Unexpected request ${url.pathname}`);
     });
 
     renderApp('/');
 
-    expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
-    expect(statValue('Existing Matches')).toBe('Not available');
-    expect(statValue('Possible Aliases')).toBe('Not available');
-    expect(screen.queryByRole('link', { name: 'View latest discovery result' })).not.toBeInTheDocument();
-    expect(screen.queryByText('Discovery result is unavailable.')).not.toBeInTheDocument();
-
-    // Verification metrics still load from their own endpoints.
-    expect(statValue('Rows uploaded')).toBe('5');
-    expect(statValue('Ready to verify')).toBe('2');
-    expect(statValue('Cannot be verified yet')).toBe('2');
+    expect(await screen.findByText('Backend is unavailable.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Backend is unavailable.');
+    // Cards report "Not available"; the catalog section shows the error state
+    // instead of fake zeros or a misleading "No run yet" empty state.
+    expect(statValue('Rows uploaded')).toBe('Not available');
+    expect(statValue('Ready to verify')).toBe('Not available');
+    expect(statValue('Pending SME reviews')).toBe('Not available');
+    expect(screen.queryByText('No run yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
   });
 
   it('shows zero metrics and an empty state when no batches exist', async () => {

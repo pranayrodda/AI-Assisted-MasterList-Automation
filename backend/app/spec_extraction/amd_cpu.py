@@ -44,7 +44,7 @@ _LABEL_ALIASES: dict[str, tuple[str, ...]] = {
     ),
     "l3_cache": ("L3 Cache", "L3 Cache Size", "Total L3 Cache"),
     "tdp": ("Default TDP", "TDP", "TDP (W)", "Default TDP (W)"),
-    "socket": ("Socket", "CPU Socket", "Socket Type"),
+    "socket": ("Socket", "CPU Socket", "Socket Type", "Platform"),
 }
 
 _INLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...]
@@ -64,7 +64,7 @@ def _build_inline_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
     for attribute, aliases in _LABEL_ALIASES.items():
         for alias in aliases:
             pattern = re.compile(
-                rf"^\s*{_alias_regex(alias)}(?:\s*:\s*|\s+)(.+?)\s*$",
+                rf"^\s*{_alias_regex(alias)}(?:\s*:\s*|\s+)(?!count\b)(.+?)\s*$",
                 re.IGNORECASE,
             )
             patterns.append((len(alias), attribute, pattern))

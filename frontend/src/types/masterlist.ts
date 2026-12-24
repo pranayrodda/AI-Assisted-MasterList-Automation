@@ -1,3 +1,5 @@
+import type { CatalogRun } from './catalog';
+
 export type UploadFormat = 'xlsx' | 'json';
 export type ExportFormat = 'xlsx' | 'json';
 export type ComparisonStatus =
@@ -55,6 +57,8 @@ export interface DashboardMetrics extends VerificationBreakdown {
    * verifiable_pending for rows that can actually be verified.
    */
   pending_verification?: number;
+  /** Latest persisted catalog discovery run, or null when none exists yet. */
+  latest_run: CatalogRun | null;
 }
 
 export interface BatchDetail extends BatchRecord {

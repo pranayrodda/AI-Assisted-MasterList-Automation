@@ -25,7 +25,7 @@ _PLACEHOLDER_VALUES = {
     "null",
 }
 _SKU_TOKEN_RE = re.compile(
-    r"(?<![\w.])(\d{1,2}[a-z]\d{2,4}|\d{3,5}[a-z]{0,4})(?![\w.])"
+    r"(?<![\w.])(\d{1,2}[a-z]\d{1,4}|\d{3,5}[a-z]{0,4})(?![\w.])"
     r"(?!\s*[- ]?(?:cores?|threads?|ghz|mhz|mb|gb|tb|watts?)\b)",
     re.IGNORECASE,
 )

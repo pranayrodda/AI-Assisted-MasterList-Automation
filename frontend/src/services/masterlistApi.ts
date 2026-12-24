@@ -26,6 +26,13 @@ import type {
   UploadResponse,
 } from '../types/masterlist';
 import type {
+  CatalogFindingListResponse,
+  CatalogRecallGapListResponse,
+  CatalogRun,
+  CatalogRunListResponse,
+  SourceRegistrySummary,
+} from '../types/catalog';
+import type {
   DiscoveryJob,
   DiscoveryUploadOptions,
 } from '../types/discovery';
@@ -48,6 +55,12 @@ export interface DecisionListParams {
   action?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface CatalogFindingParams {
+  category?: string;
+  page?: number;
+  page_size?: number;
 }
 
 export const masterlistApi = {
@@ -202,6 +215,61 @@ export const masterlistApi = {
   getDiscovery(discoveryId: string) {
     return request<DiscoveryJob>(
       `/masterlist/discovery/${encodeURIComponent(discoveryId)}`,
+    );
+  },
+
+  // Read-only catalog discovery monitoring (Task 9B). These endpoints never
+  // trigger fetches or approvals; runs are written by the headless CLI only.
+
+  listCatalogRuns(limit = 20, offset = 0) {
+    return request<CatalogRunListResponse>(
+      `/masterlist/catalog/runs${queryString({ limit, offset })}`,
+    );
+  },
+
+  getCatalogRun(runId: string) {
+    return request<CatalogRun>(
+      `/masterlist/catalog/runs/${encodeURIComponent(runId)}`,
+    );
+  },
+
+  listCatalogFindings(runId: string, params: CatalogFindingParams = {}) {
+    return request<CatalogFindingListResponse>(
+      `/masterlist/catalog/runs/${encodeURIComponent(runId)}/findings${queryString({
+        category: params.category,
+        page: params.page,
+        page_size: params.page_size,
+      })}`,
+    );
+  },
+
+  listCatalogRecallGaps(runId: string) {
+    return request<CatalogRecallGapListResponse>(
+      `/masterlist/catalog/runs/${encodeURIComponent(runId)}/recall-gaps`,
+    );
+  },
+
+  async downloadCatalogReport(
+    runId: string,
+  ): Promise<{ blob: Blob; filename: string; sha256: string | null }> {
+    const response = await fetch(
+      `${API_BASE_URL}/masterlist/catalog/runs/${encodeURIComponent(runId)}/download`,
+    );
+    if (!response.ok) throw await toApiError(response);
+    const blob = await response.blob();
+    const filename = filenameFromDisposition(
+      response.headers.get('content-disposition'),
+      `catalog_change_report_${runId}.xlsx`,
+    );
+    return { blob, filename, sha256: response.headers.get('x-report-sha256') };
+  },
+
+  getRegistrySummary(params: { limit?: number; offset?: number } = {}) {
+    return request<SourceRegistrySummary>(
+      `/masterlist/registry/summary${queryString({
+        limit: params.limit,
+        offset: params.offset,
+      })}`,
     );
   },
 

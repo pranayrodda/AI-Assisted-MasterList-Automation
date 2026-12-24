@@ -3,9 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { makeBatchList, makeBatchSummary } from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
 
+const CATALOG_LINKS: Array<[string, string]> = [
+  ['Catalog Report', '/catalog-report'],
+  ['Source Registry', '/source-registry'],
+];
+
 const PRIMARY_LINKS: Array<[string, string]> = [
   ['Dashboard', '/'],
-  ['Discover Entries', '/discover'],
+  ['Discover Entries (analyst upload)', '/discover'],
   ['Discovery History', '/discover/history'],
 ];
 
@@ -24,10 +29,21 @@ describe('navigation', () => {
     renderApp('/discover');
 
     const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    const catalogHeading = within(nav).getByText('Catalog Discovery');
+    expect(catalogHeading).toBeInTheDocument();
     expect(within(nav).getByText('Primary workflow')).toBeInTheDocument();
     expect(within(nav).getByText('Reference verification')).toBeInTheDocument();
     expect(within(nav).getByText('Reference')).toBeInTheDocument();
 
+    // Catalog Discovery comes first, before the primary workflow.
+    expect(
+      catalogHeading.compareDocumentPosition(within(nav).getByText('Primary workflow')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    for (const [label, href] of CATALOG_LINKS) {
+      expect(within(nav).getByRole('link', { name: label })).toHaveAttribute('href', href);
+    }
     for (const [label, href] of PRIMARY_LINKS) {
       expect(within(nav).getByRole('link', { name: label })).toHaveAttribute('href', href);
     }

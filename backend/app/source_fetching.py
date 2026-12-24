@@ -43,6 +43,15 @@ class HttpResult:
     final_url: str
 
 
+@dataclass(frozen=True)
+class FetchedPage:
+    source: ValidatedSource
+    http_status: int
+    cleaned_text: str
+    final_url: str
+    raw_html: str
+
+
 def _allowed_domains(configured_domains: str | tuple[str, ...] | list[str]) -> tuple[str, ...]:
     values = (
         configured_domains.split(",")
@@ -434,7 +443,7 @@ class OfficialSourceFetcher:
             self._robots[source.hostname] = (self.clock() + 3600, parser)
         return parser
 
-    def fetch(self, raw_url: str) -> tuple[ValidatedSource, int, str, str]:
+    def fetch_page(self, raw_url: str) -> FetchedPage:
         source = validate_source_url(raw_url, self.configured_domains)
         result = self._request_with_retry(
             source.canonical_url,
@@ -453,11 +462,22 @@ class OfficialSourceFetcher:
             html = result.body.decode(charset, errors="replace")
         except LookupError:
             html = result.body.decode("utf-8", errors="replace")
-        return source, result.status, clean_page_text(html), result.final_url
+        return FetchedPage(
+            source=source,
+            http_status=result.status,
+            cleaned_text=clean_page_text(html),
+            final_url=result.final_url,
+            raw_html=html,
+        )
+
+    def fetch(self, raw_url: str) -> tuple[ValidatedSource, int, str, str]:
+        page = self.fetch_page(raw_url)
+        return page.source, page.http_status, page.cleaned_text, page.final_url
 
 
 __all__ = [
     "PARSER_VERSION",
+    "FetchedPage",
     "HttpResult",
     "OfficialSourceFetcher",
     "SourceFetchError",
