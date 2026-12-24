@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field as PydanticField, field_validator, model_v
 from pymongo.errors import PyMongoError
 
 from .catalog_comparison import CATEGORY_ORDER
+from .catalog_proposals import list_catalog_proposals
 from .catalog_run_store import (
     CatalogRunError,
     get_catalog_run,
@@ -1291,6 +1292,44 @@ def list_masterlist_catalog_recall_gaps(run_id: str) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Catalog recall gaps are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/catalog/proposals", tags=["masterlist"])
+def list_masterlist_catalog_proposals(
+    run_id: str | None = Query(default=None),
+    review_status: str | None = Query(default=None),
+    proposal_type: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Read-only: list persisted catalog proposals (no mutations or approval)."""
+    try:
+        database = _local_upload_database()
+        rows, total = list_catalog_proposals(
+            database,
+            run_id=run_id,
+            review_status=review_status,
+            proposal_type=proposal_type,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "proposals": rows,
+        }
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error(
+            "Could not list catalog proposals (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog proposals are unavailable.",
         ) from exc
 
 
