@@ -25,7 +25,11 @@ from pydantic import BaseModel, Field as PydanticField, field_validator, model_v
 from pymongo.errors import PyMongoError
 
 from .catalog_comparison import CATEGORY_ORDER
-from .catalog_proposals import list_catalog_proposals
+from .catalog_proposals import (
+    CatalogProposalError,
+    list_catalog_proposals,
+    record_catalog_proposal_decision,
+)
 from .catalog_run_store import (
     CatalogRunError,
     get_catalog_run,
@@ -36,11 +40,28 @@ from .catalog_run_store import (
     read_catalog_report_download,
 )
 from .config import Settings, get_settings
+from .cpu_list_builder import build_and_evaluate_cpu_list
 from .discovery_report import build_discovery_report
 from .export_service import (
     ExportError,
     create_batch_export,
     read_export_download,
+)
+from .masterlist_versions import (
+    MasterListVersionError,
+    get_current_masterlist_view,
+    list_published_versions,
+    publish_approved_version,
+    read_draft_bytes,
+    read_published_version_bytes,
+)
+from .scheduled_job import (
+    DailyDiscoveryScheduler,
+    JobAlreadyRunningError,
+    get_job_run,
+    list_job_runs,
+    run_discovery_job,
+    scheduler_status,
 )
 from .database.mongodb import (
     close_mongo_client,
@@ -168,10 +189,43 @@ class ExportRequest(BaseModel):
         return stripped
 
 
+class CatalogProposalDecisionRequest(BaseModel):
+    action: Literal["APPROVE", "REJECT", "REQUEST_CHANGES"]
+    reviewer_id: str = PydanticField(min_length=1, max_length=200)
+    reason: str | None = PydanticField(default=None, max_length=2000)
+    request_id: str = PydanticField(min_length=1, max_length=200)
+    expected_proposal_version: int = PydanticField(ge=1)
+
+
+class PublishMasterListRequest(BaseModel):
+    reviewer_id: str = PydanticField(min_length=1, max_length=200)
+    confirm: bool = False
+    run_id: str | None = None
+
+
+class RunJobRequest(BaseModel):
+    refresh: bool = False
+
+
+def _run_scheduled_discovery() -> None:
+    settings = get_settings()
+    if not is_local_mongodb_uri(settings.mongodb_uri):
+        logger.warning("Scheduled discovery skipped: non-local MongoDB URI.")
+        return
+    database = get_mongo_client()[UPLOAD_BATCH_DATABASE]
+    run_discovery_job(database, settings, trigger="scheduled", refresh=False)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    yield
-    close_mongo_client()
+    settings = get_settings()
+    scheduler = DailyDiscoveryScheduler(settings, _run_scheduled_discovery)
+    scheduler.start()
+    try:
+        yield
+    finally:
+        scheduler.stop()
+        close_mongo_client()
 
 
 app = FastAPI(
@@ -1330,6 +1384,218 @@ def list_masterlist_catalog_proposals(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Catalog proposals are unavailable.",
+        ) from exc
+
+
+@app.post(
+    "/masterlist/catalog/proposals/{proposal_id}/decision",
+    tags=["masterlist"],
+)
+def decide_masterlist_catalog_proposal(
+    proposal_id: str,
+    body: CatalogProposalDecisionRequest,
+) -> dict[str, Any]:
+    """Record an SME decision on a catalog proposal (append-only, version-checked)."""
+    try:
+        database = _local_upload_database()
+        return record_catalog_proposal_decision(
+            database,
+            proposal_id=proposal_id,
+            action=body.action,
+            reviewer_id=body.reviewer_id,
+            request_id=body.request_id,
+            expected_version=body.expected_proposal_version,
+            reason=body.reason,
+        )
+    except CatalogProposalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not record catalog proposal decision (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Catalog proposal decision could not be recorded.",
+        ) from exc
+
+
+@app.get("/masterlist/published/current", tags=["masterlist"])
+def get_published_masterlist_current(
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Return current published MasterList XLSX view (or baseline preview)."""
+    try:
+        database = _local_upload_database()
+        settings = get_settings()
+        return get_current_masterlist_view(
+            database,
+            settings.masterlist_artifact_dir,
+            limit=limit,
+            offset=offset,
+        )
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError, OSError) as exc:
+        logger.error("Could not load current MasterList (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Current MasterList is unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/published/versions", tags=["masterlist"])
+def get_published_masterlist_versions() -> dict[str, Any]:
+    """Return immutable published MasterList version history from XLSX artifacts."""
+    settings = get_settings()
+    versions = list_published_versions(settings.masterlist_artifact_dir)
+    return {"total": len(versions), "versions": versions}
+
+
+@app.get(
+    "/masterlist/published/versions/{version}/download",
+    tags=["masterlist"],
+)
+def download_published_masterlist_version(version: int) -> Response:
+    """Download a published MasterList XLSX artifact by version number."""
+    settings = get_settings()
+    try:
+        content, meta = read_published_version_bytes(settings.masterlist_artifact_dir, version)
+    except MasterListVersionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    filename = str(meta.get("filename") or f"masterlist_v{version}.xlsx")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-SHA256": str(meta.get("sha256") or ""),
+        },
+    )
+
+
+@app.get(
+    "/masterlist/published/drafts/{job_id}/download",
+    tags=["masterlist"],
+)
+def download_draft_masterlist(job_id: str) -> Response:
+    """Download a draft MasterList XLSX artifact generated for a job."""
+    settings = get_settings()
+    try:
+        content, meta = read_draft_bytes(settings.masterlist_artifact_dir, job_id)
+    except MasterListVersionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    filename = str(meta.get("filename") or f"masterlist_draft_{job_id}.xlsx")
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-SHA256": str(meta.get("sha256") or ""),
+        },
+    )
+
+
+@app.post("/masterlist/published/publish", tags=["masterlist"])
+def publish_masterlist_version(body: PublishMasterListRequest) -> dict[str, Any]:
+    """Publish a new MasterList XLSX artifact applying ONLY approved proposals."""
+    try:
+        database = _local_upload_database()
+        settings = get_settings()
+        evaluation = build_and_evaluate_cpu_list(database, user_agent=settings.catalog_user_agent)
+        return publish_approved_version(
+            database,
+            settings.masterlist_artifact_dir,
+            reviewer_id=body.reviewer_id,
+            confirm=body.confirm,
+            run_id=body.run_id,
+            built_rows=evaluation.get("built_rows"),
+        )
+    except MasterListVersionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError, OSError) as exc:
+        logger.error("Could not publish MasterList version (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MasterList version could not be published.",
+        ) from exc
+
+
+@app.get("/masterlist/jobs", tags=["masterlist"])
+def get_masterlist_jobs(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Return scheduled/manual discovery job history and scheduler status."""
+    try:
+        database = _local_upload_database()
+        settings = get_settings()
+        jobs, total = list_job_runs(database, limit=limit, offset=offset)
+        return {
+            "scheduler": scheduler_status(settings),
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "jobs": jobs,
+        }
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not list discovery jobs (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Discovery jobs are unavailable.",
+        ) from exc
+
+
+@app.get("/masterlist/jobs/{job_id}", tags=["masterlist"])
+def get_masterlist_job_detail(job_id: str) -> dict[str, Any]:
+    """Return a single scheduled/manual discovery job run."""
+    try:
+        database = _local_upload_database()
+        job = get_job_run(database, job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Discovery job was not found.",
+            )
+        return job
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError) as exc:
+        logger.error("Could not load discovery job (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Discovery job is unavailable.",
+        ) from exc
+
+
+@app.post("/masterlist/jobs/run", tags=["masterlist"])
+def trigger_masterlist_job(body: RunJobRequest | None = None) -> dict[str, Any]:
+    """Manually execute one non-overlapping source-driven discovery job."""
+    try:
+        database = _local_upload_database()
+        settings = get_settings()
+        return run_discovery_job(
+            database,
+            settings,
+            trigger="manual",
+            refresh=bool(body.refresh) if body else False,
+        )
+    except JobAlreadyRunningError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except HTTPException:
+        raise
+    except (PyMongoError, ValueError, OSError) as exc:
+        logger.error("Manual discovery job failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Manual discovery job could not be completed.",
         ) from exc
 
 

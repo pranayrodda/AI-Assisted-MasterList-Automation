@@ -1,294 +1,183 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import {
-  makeBatchList,
-  makeBatchSummary,
-  makeCatalogRun,
-  makeDashboardMetrics,
-} from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
-
-function statCardText(label: string): string {
-  const labelElement = screen.getByText(label);
-  return labelElement.parentElement?.textContent ?? '';
-}
 
 function statValue(label: string): string {
   const labelElement = screen.getByText(label);
   return labelElement.parentElement?.children[1]?.textContent ?? '';
 }
 
-function requestedPaths(fetchMock: ReturnType<typeof mockFetch>): string[] {
-  return fetchMock.mock.calls.map(
-    ([input]) => new URL(String(input), 'http://localhost').pathname,
-  );
-}
-
-function proposalResponse(total: number) {
-  return jsonResponse({
-    batch_id: 'batch-1',
-    total,
-    limit: 1,
-    offset: 0,
-    comparison_status: null,
-    review_status: null,
-    proposals: [],
+function mockOverview(overrides: { published?: boolean; version?: number | null; jobs?: unknown[] } = {}) {
+  return mockFetch((url) => {
+    if (url.pathname === '/masterlist/published/current') {
+      return jsonResponse({
+        published: overrides.published ?? true,
+        version: overrides.version ?? 2,
+        category: 'CPU',
+        last_updated: '2026-12-28T02:05:00Z',
+        published_by: 'sme-alice',
+        sha256: 'abc',
+        content_hash: 'def',
+        filename: 'masterlist_v2.xlsx',
+        download_url: '/masterlist/published/versions/2/download',
+        columns: ['CPUModel', 'Model'],
+        total_rows: 164,
+        rows: [],
+        changelog: [],
+        previous_versions: [],
+      });
+    }
+    if (url.pathname === '/masterlist/registry/summary') {
+      return jsonResponse({
+        total: 100,
+        allowlisted: 80,
+        blocked: 20,
+        by_kind: {},
+        by_status: {},
+        by_list_type: {},
+        by_domain: {},
+        by_extractor: {},
+        by_block_reason: {},
+        sources: [],
+        sources_limit: 1,
+        sources_offset: 0,
+      });
+    }
+    if (url.pathname === '/masterlist/catalog/proposals') {
+      const st = url.searchParams.get('review_status');
+      return jsonResponse({
+        total: st === 'pending' ? 7 : 1,
+        limit: 1,
+        offset: 0,
+        proposals: [],
+      });
+    }
+    if (url.pathname === '/masterlist/jobs') {
+      return jsonResponse({
+        scheduler: {
+          enabled: false,
+          hour: 2,
+          minute: 0,
+          schedule: '02:00',
+          timezone: 'UTC',
+          next_run_at: '2026-12-29T02:00:00+00:00',
+          running: false,
+        },
+        total: (overrides.jobs ?? []).length,
+        limit: 5,
+        offset: 0,
+        jobs: overrides.jobs ?? [
+          {
+            job_id: 'job-123',
+            trigger: 'manual',
+            status: 'completed',
+            started_at: '2026-12-28T02:00:00Z',
+            finished_at: '2026-12-28T02:01:00Z',
+            refresh: false,
+            user_agent: 'MasterList-Catalog-Discovery/1.0',
+            urls_total: 8,
+            urls_deduplicated: 8,
+            urls_skipped_duplicate: 0,
+            sources_successful: 142,
+            sources_failed: 0,
+            sources_skipped: 0,
+            products_discovered: 134,
+            new_proposals: 6,
+            changed_proposals: 1,
+            unchanged_count: 511,
+            run_id: 'run-1',
+            draft_filename: 'masterlist_draft_job-123.xlsx',
+            draft_sha256: 'sha',
+            errors: [],
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected request ${url.pathname}`);
   });
 }
 
 describe('Dashboard', () => {
-  it('shows verification readiness and review metrics from real backend responses', async () => {
-    const fetchMock = mockFetch((url) => {
-      if (url.pathname === '/masterlist/batches') {
-        return jsonResponse(
-          makeBatchList({
-            total: 2,
-            limit: 500,
-            offset: 0,
-            batches: [
-              makeBatchSummary({
-                batch_id: 'batch-1',
-                filename: 'completed.xlsx',
-                processing_status: 'completed',
-              }),
-              makeBatchSummary({
-                batch_id: 'batch-2',
-                filename: 'rejected.xlsx',
-                processing_status: 'rejected',
-              }),
-            ],
-          }),
-        );
-      }
-      if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(
-          makeDashboardMetrics({
-            total_entries: 5,
-            verifiable_pending: 2,
-            verified_or_processed: 1,
-            not_verifiable: 2,
-            not_verifiable_reasons: {
-              no_source_url: 1,
-              unsupported_list_type: 1,
-              domain_not_allowlisted: 0,
-              no_extractor_for_source: 0,
-            },
-            pending_verification: 5,
-          }),
-        );
-      }
-      if (url.pathname === '/masterlist/batches/batch-1/proposals') {
-        return proposalResponse(
-          url.searchParams.get('review_status') === 'approved' ? 2 : 4,
-        );
-      }
-      if (url.pathname === '/masterlist/batches/batch-2/proposals') {
-        return proposalResponse(
-          url.searchParams.get('review_status') === 'approved' ? 1 : 0,
-        );
-      }
-      throw new Error(`Unexpected request ${url.pathname}`);
-    });
-
+  it('displays published version, pending updates, sources, schedule, and latest job', async () => {
+    mockOverview();
     renderApp('/');
 
-    expect(await screen.findByText('completed.xlsx')).toBeInTheDocument();
-    expect(statValue('Total upload batches')).toBe('2');
-    expect(statValue('Completed uploads')).toBe('1');
-    expect(statValue('Failed uploads')).toBe('1');
-    expect(statCardText('Failed uploads')).toContain('Includes 1 validation-rejected upload');
-    expect(statValue('Rows uploaded')).toBe('5');
-    expect(statValue('Ready to verify')).toBe('2');
-    expect(statCardText('Ready to verify')).toContain('1 already verified or processed');
-    expect(statValue('Cannot be verified yet')).toBe('2');
-    expect(statCardText('Cannot be verified yet')).toContain('No source URL');
-    expect(statCardText('Cannot be verified yet')).toContain('Unsupported list type');
-    expect(statValue('Pending SME reviews')).toBe('4');
-    expect(statValue('Approved corrections')).toBe('3');
-    expect(screen.queryByText('Pending verification')).not.toBeInTheDocument();
-
-    expect(screen.getByRole('link', { name: 'completed.xlsx' })).toHaveAttribute(
-      'href',
-      '/batches/batch-1',
-    );
-    expect(screen.getByRole('link', { name: 'rejected.xlsx' })).toHaveAttribute(
-      'href',
-      '/batches/batch-2',
-    );
-    expect(requestedPaths(fetchMock)).not.toContain('/masterlist/batches/batch-1');
-    expect(screen.getByText(/Reviewer IDs are request-supplied and unauthenticated/)).toBeInTheDocument();
+    expect(await screen.findByText('job-123')).toBeInTheDocument();
+    expect(statValue('Published version')).toBe('v2');
+    expect(statValue('Pending SME updates')).toBe('7');
+    expect(statValue('Official sources')).toBe('80');
+    expect(statValue('Daily schedule')).toBe('02:00');
+    expect(screen.getByText('134')).toBeInTheDocument();
   });
 
-  it('shows Not available for metrics that cannot be derived from an incomplete batch listing', async () => {
-    const fetchMock = mockFetch((url) => {
-      if (url.pathname === '/masterlist/batches') {
-        return jsonResponse(
-          makeBatchList({
-            total: 600,
-            limit: 500,
-            offset: 0,
-            batches: [
-              makeBatchSummary({
-                batch_id: 'batch-1',
-                filename: 'one.xlsx',
-                processing_status: 'completed',
-              }),
-            ],
-          }),
-        );
-      }
-      if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(
-          makeDashboardMetrics({
-            total_entries: 5,
-            verifiable_pending: 2,
-            verified_or_processed: 1,
-            not_verifiable: 2,
-          }),
-        );
-      }
-      throw new Error(`Unexpected request ${url.pathname}`);
-    });
-
-    renderApp('/');
-    expect(await screen.findByText('one.xlsx')).toBeInTheDocument();
-
-    expect(statValue('Total upload batches')).toBe('600');
-    expect(statValue('Rows uploaded')).toBe('5');
-    expect(statValue('Ready to verify')).toBe('2');
-    expect(statValue('Cannot be verified yet')).toBe('2');
-    // 4 verification metrics cannot be derived from the incomplete batch
-    // listing; the catalog discovery cards show the "No run yet" empty state.
-    expect(screen.getAllByText('Not available')).toHaveLength(4);
-    expect(screen.getByText('No run yet')).toBeInTheDocument();
-    expect(screen.getByText('python backend/run_catalog_report.py')).toBeInTheDocument();
-    expect(requestedPaths(fetchMock)).not.toContain('/masterlist/batches/batch-1');
-    expect(
-      requestedPaths(fetchMock).some((path) => path.startsWith('/masterlist/discovery')),
-    ).toBe(false);
-  });
-
-  it('fills the catalog discovery cards from the latest stored run', async () => {
-    const fetchMock = mockFetch((url) => {
-      if (url.pathname === '/masterlist/batches') {
-        return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
-      }
-      if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(makeDashboardMetrics({ latest_run: makeCatalogRun() }));
-      }
-      throw new Error(`Unexpected request ${url.pathname}`);
-    });
-
-    renderApp('/');
-
-    expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
-
-    expect(statValue('Latest run')).toBe('run-abc123');
-    expect(statCardText('Latest run')).toContain('Started');
-    expect(statValue('Products discovered')).toBe('134');
-    expect(statValue('Matched to existing')).toBe('128');
-    expect(statValue('New product proposals')).toBe('6');
-    expect(statCardText('New product proposals')).toContain(
-      'Proposal only, not verified by an SME',
-    );
-    expect(statValue('Changed')).toBe('1');
-    expect(statValue('Unverifiable')).toBe('0');
-    expect(statValue('Recall')).toBe('128/163 (78.53%)');
-    expect(screen.queryByText('No run yet')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open catalog report' })).toHaveAttribute(
-      'href',
-      '/catalog-report',
-    );
-    // Read-only monitoring: the dashboard never calls the catalog endpoints.
-    expect(
-      requestedPaths(fetchMock).some((path) => path.startsWith('/masterlist/catalog')),
-    ).toBe(false);
-  });
-
-  it('shows a clear error state instead of zeros when the backend is unavailable', async () => {
-    mockFetch((url) => {
-      if (
-        url.pathname === '/masterlist/batches' ||
-        url.pathname === '/masterlist/dashboard/metrics'
-      ) {
-        return jsonResponse({ detail: 'Backend is unavailable.' }, { status: 503 });
-      }
-      throw new Error(`Unexpected request ${url.pathname}`);
-    });
-
-    renderApp('/');
-
-    expect(await screen.findByText('Backend is unavailable.')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Backend is unavailable.');
-    // Cards report "Not available"; the catalog section shows the error state
-    // instead of fake zeros or a misleading "No run yet" empty state.
-    expect(statValue('Rows uploaded')).toBe('Not available');
-    expect(statValue('Ready to verify')).toBe('Not available');
-    expect(statValue('Pending SME reviews')).toBe('Not available');
-    expect(screen.queryByText('No run yet')).not.toBeInTheDocument();
-    expect(screen.queryByText('0')).not.toBeInTheDocument();
-  });
-
-  it('shows zero metrics and an empty state when no batches exist', async () => {
-    mockFetch((url) => {
-      if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(
-          makeDashboardMetrics({
-            total_entries: 0,
-            verifiable_pending: 0,
-            verified_or_processed: 0,
-            not_verifiable: 0,
-            pending_verification: 0,
-          }),
-        );
-      }
-      return jsonResponse(makeBatchList({ total: 0, limit: 500, offset: 0, batches: [] }));
-    });
-    renderApp('/');
-
-    expect(await screen.findByText('No upload batches yet')).toBeInTheDocument();
-    expect(statValue('Total upload batches')).toBe('0');
-    expect(statValue('Completed uploads')).toBe('0');
-    expect(statValue('Failed uploads')).toBe('0');
-    expect(statValue('Rows uploaded')).toBe('0');
-    expect(statValue('Ready to verify')).toBe('0');
-    expect(statValue('Cannot be verified yet')).toBe('0');
-    expect(statValue('Pending SME reviews')).toBe('0');
-    expect(statValue('Approved corrections')).toBe('0');
-  });
-
-  it('shows an API error and retries the dashboard load', async () => {
+  it('shows Not available and error alert with retry when backend is down', async () => {
     const user = userEvent.setup();
-    let calls = 0;
+    let failed = true;
     mockFetch((url) => {
-      if (url.pathname === '/masterlist/batches') {
-        calls += 1;
-        if (calls === 1) {
-          return jsonResponse({ detail: 'Dashboard data is unavailable.' }, { status: 503 });
-        }
-        return jsonResponse(
-          makeBatchList({
-            total: 1,
-            limit: 500,
-            offset: 0,
-            batches: [makeBatchSummary({ batch_id: 'batch-1', filename: 'recovered.xlsx' })],
-          }),
-        );
+      if (failed) {
+        return jsonResponse({ detail: 'Backend unavailable.' }, { status: 503 });
       }
-      if (url.pathname === '/masterlist/dashboard/metrics') {
-        return jsonResponse(makeDashboardMetrics());
+      if (url.pathname === '/masterlist/published/current') {
+        return jsonResponse({
+          published: false,
+          version: null,
+          category: 'CPU',
+          last_updated: null,
+          published_by: null,
+          sha256: null,
+          content_hash: null,
+          filename: null,
+          download_url: null,
+          columns: [],
+          total_rows: 0,
+          rows: [],
+          changelog: [],
+          previous_versions: [],
+        });
       }
-      if (url.pathname === '/masterlist/batches/batch-1/proposals') {
-        return proposalResponse(0);
+      if (url.pathname === '/masterlist/registry/summary') {
+        return jsonResponse({
+          total: 0,
+          allowlisted: 0,
+          blocked: 0,
+          by_kind: {},
+          by_status: {},
+          by_list_type: {},
+          by_domain: {},
+          by_extractor: {},
+          by_block_reason: {},
+          sources: [],
+          sources_limit: 1,
+          sources_offset: 0,
+        });
       }
-      throw new Error(`Unexpected request ${url.pathname}`);
+      if (url.pathname === '/masterlist/catalog/proposals') {
+        return jsonResponse({ total: 0, limit: 1, offset: 0, proposals: [] });
+      }
+      return jsonResponse({
+        scheduler: {
+          enabled: false,
+          hour: 2,
+          minute: 0,
+          schedule: '02:00',
+          timezone: 'UTC',
+          next_run_at: '2026-12-29T02:00:00+00:00',
+          running: false,
+        },
+        total: 0,
+        limit: 5,
+        offset: 0,
+        jobs: [],
+      });
     });
 
     renderApp('/');
-    expect(await screen.findByText('Dashboard data is unavailable.')).toBeInTheDocument();
+    expect(await screen.findByText('Backend unavailable.')).toBeInTheDocument();
+    expect(statValue('Pending SME updates')).toBe('Not available');
 
+    failed = false;
     await user.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(await screen.findByText('recovered.xlsx')).toBeInTheDocument();
+    expect(await screen.findByText(/No discovery jobs have run yet/)).toBeInTheDocument();
   });
 });

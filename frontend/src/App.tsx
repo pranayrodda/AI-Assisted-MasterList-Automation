@@ -10,6 +10,9 @@ import { DiscoverEntriesPage } from './pages/DiscoverEntriesPage';
 import { DiscoveryHistoryPage } from './pages/DiscoveryHistoryPage';
 import { DiscoveryResultsPage } from './pages/DiscoveryResultsPage';
 import { ExportPage } from './pages/ExportPage';
+import { JobHistoryPage } from './pages/JobHistoryPage';
+import { MasterListPage } from './pages/MasterListPage';
+import { PendingUpdatesPage } from './pages/PendingUpdatesPage';
 import { ProposalsPage } from './pages/ProposalsPage';
 import { ReferenceBaselinePage } from './pages/ReferenceBaselinePage';
 import { ReviewPage } from './pages/ReviewPage';
@@ -22,9 +25,15 @@ export function AppRoutes() {
   return (
     <AppLayout>
       <Routes>
+        {/* Five primary source-driven screens */}
         <Route path="/" element={<Dashboard />} />
-        <Route path="/catalog-report" element={<CatalogReportPage />} />
         <Route path="/source-registry" element={<SourceRegistryPage />} />
+        <Route path="/masterlist" element={<MasterListPage />} />
+        <Route path="/pending-updates" element={<PendingUpdatesPage />} />
+        <Route path="/job-history" element={<JobHistoryPage />} />
+
+        {/* Legacy routes retained (out of primary navigation) */}
+        <Route path="/catalog-report" element={<CatalogReportPage />} />
         <Route path="/discover" element={<DiscoverEntriesPage />} />
         <Route path="/discover/history" element={<DiscoveryHistoryPage />} />
         <Route path="/discover/:discoveryId" element={<DiscoveryResultsPage />} />

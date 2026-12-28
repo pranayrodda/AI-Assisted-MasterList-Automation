@@ -27,9 +27,14 @@ import type {
 } from '../types/masterlist';
 import type {
   CatalogFindingListResponse,
+  CatalogProposalListResponse,
   CatalogRecallGapListResponse,
   CatalogRun,
   CatalogRunListResponse,
+  CurrentMasterListResponse,
+  DiscoveryJobRun,
+  JobHistoryResponse,
+  PublishedVersionSummary,
   SourceRegistrySummary,
 } from '../types/catalog';
 import type {
@@ -286,5 +291,85 @@ export const masterlistApi = {
       `masterlist_discovery_${discoveryId}.xlsx`,
     );
     return { blob, filename };
+  },
+
+  listCatalogProposals(params: { run_id?: string; review_status?: string; limit?: number; offset?: number } = {}) {
+    return request<CatalogProposalListResponse>(
+      `/masterlist/catalog/proposals${queryString(params)}`,
+    );
+  },
+
+  decideCatalogProposal(
+    proposalId: string,
+    body: {
+      action: 'APPROVE' | 'REJECT' | 'REQUEST_CHANGES';
+      reviewer_id: string;
+      reason?: string;
+      request_id: string;
+      expected_proposal_version: number;
+    },
+  ) {
+    return request<{ decision: Record<string, unknown>; proposal: Record<string, unknown>; idempotent: boolean }>(
+      `/masterlist/catalog/proposals/${encodeURIComponent(proposalId)}/decision`,
+      { method: 'POST', json: body },
+    );
+  },
+
+  getCurrentMasterList(limit = 200, offset = 0) {
+    return request<CurrentMasterListResponse>(
+      `/masterlist/published/current${queryString({ limit, offset })}`,
+    );
+  },
+
+  listPublishedVersions() {
+    return request<{ total: number; versions: PublishedVersionSummary[] }>(
+      '/masterlist/published/versions',
+    );
+  },
+
+  publishMasterList(body: { reviewer_id: string; confirm: boolean; run_id?: string }) {
+    return request<PublishedVersionSummary & { changelog: Record<string, unknown>[]; conflicts: Record<string, unknown>[] }>(
+      '/masterlist/published/publish',
+      { method: 'POST', json: body },
+    );
+  },
+
+  async downloadPublishedVersion(version: number): Promise<{ blob: Blob; filename: string }> {
+    const response = await fetch(
+      `${API_BASE_URL}/masterlist/published/versions/${encodeURIComponent(String(version))}/download`,
+    );
+    if (!response.ok) throw await toApiError(response);
+    const blob = await response.blob();
+    const filename = filenameFromDisposition(
+      response.headers.get('content-disposition'),
+      `masterlist_v${version}.xlsx`,
+    );
+    return { blob, filename };
+  },
+
+  async downloadDraftMasterList(jobId: string): Promise<{ blob: Blob; filename: string }> {
+    const response = await fetch(
+      `${API_BASE_URL}/masterlist/published/drafts/${encodeURIComponent(jobId)}/download`,
+    );
+    if (!response.ok) throw await toApiError(response);
+    const blob = await response.blob();
+    const filename = filenameFromDisposition(
+      response.headers.get('content-disposition'),
+      `masterlist_draft_${jobId}.xlsx`,
+    );
+    return { blob, filename };
+  },
+
+  listJobs(limit = 50, offset = 0) {
+    return request<JobHistoryResponse>(
+      `/masterlist/jobs${queryString({ limit, offset })}`,
+    );
+  },
+
+  runJobNow(refresh = false) {
+    return request<DiscoveryJobRun>('/masterlist/jobs/run', {
+      method: 'POST',
+      json: { refresh },
+    });
   },
 };

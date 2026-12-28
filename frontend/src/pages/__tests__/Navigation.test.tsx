@@ -3,60 +3,34 @@ import { describe, expect, it } from 'vitest';
 import { makeBatchList, makeBatchSummary } from '../../test/fixtures';
 import { jsonResponse, mockFetch, renderApp } from '../../test/utils';
 
-const CATALOG_LINKS: Array<[string, string]> = [
-  ['Catalog Report', '/catalog-report'],
-  ['Source Registry', '/source-registry'],
-];
-
-const PRIMARY_LINKS: Array<[string, string]> = [
+const PRIMARY_FIVE: Array<[string, string]> = [
   ['Dashboard', '/'],
-  ['Discover Entries (analyst upload)', '/discover'],
-  ['Discovery History', '/discover/history'],
-];
-
-const VERIFICATION_LINKS: Array<[string, string]> = [
-  ['Batch History', '/batches'],
-  ['Upload Reference List', '/upload'],
-  ['Correction Proposals', '/proposals'],
-  ['SME Review', '/review'],
-  ['Audit History', '/audit'],
-  ['Export', '/export'],
+  ['Source Registry', '/source-registry'],
+  ['MasterList', '/masterlist'],
+  ['Pending Updates', '/pending-updates'],
+  ['Job History', '/job-history'],
 ];
 
 describe('navigation', () => {
-  it('groups primary discovery, reference verification, and reference navigation', () => {
+  it('shows only the five primary source-driven screens in primary navigation', () => {
     mockFetch(() => jsonResponse({}, { status: 500 }));
-    renderApp('/discover');
+    renderApp('/source-registry');
 
     const nav = screen.getByRole('navigation', { name: 'Main navigation' });
-    const catalogHeading = within(nav).getByText('Catalog Discovery');
-    expect(catalogHeading).toBeInTheDocument();
-    expect(within(nav).getByText('Primary workflow')).toBeInTheDocument();
-    expect(within(nav).getByText('Reference verification')).toBeInTheDocument();
-    expect(within(nav).getByText('Reference')).toBeInTheDocument();
+    const links = within(nav).getAllByRole('link');
+    expect(links).toHaveLength(5);
 
-    // Catalog Discovery comes first, before the primary workflow.
-    expect(
-      catalogHeading.compareDocumentPosition(within(nav).getByText('Primary workflow')) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    for (const [label, href] of PRIMARY_FIVE) {
+      expect(within(nav).getByRole('link', { name: label })).toHaveAttribute('href', href);
+    }
 
-    for (const [label, href] of CATALOG_LINKS) {
-      expect(within(nav).getByRole('link', { name: label })).toHaveAttribute('href', href);
-    }
-    for (const [label, href] of PRIMARY_LINKS) {
-      expect(within(nav).getByRole('link', { name: label })).toHaveAttribute('href', href);
-    }
-    for (const [label, href] of VERIFICATION_LINKS) {
-      expect(within(nav).getByRole('link', { name: label })).toHaveAttribute('href', href);
-    }
-    expect(within(nav).getByRole('link', { name: 'Reference Baseline' })).toHaveAttribute(
-      'href',
-      '/reference-baseline',
-    );
+    // Legacy upload-based screens are moved out of primary navigation.
+    expect(within(nav).queryByRole('link', { name: /Upload Reference List/i })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('link', { name: /Discover Entries/i })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('link', { name: /Batch History/i })).not.toBeInTheDocument();
   });
 
-  it('keeps the existing reference-verification upload screen reachable', () => {
+  it('keeps legacy upload-based verification routes reachable directly', () => {
     mockFetch(() => jsonResponse({}, { status: 500 }));
     renderApp('/upload');
 
@@ -64,7 +38,7 @@ describe('navigation', () => {
     expect(screen.getByLabelText('MasterList file')).toBeInTheDocument();
   });
 
-  it('keeps the existing batch history screen reachable', async () => {
+  it('keeps the existing batch history route reachable directly', async () => {
     mockFetch(() => jsonResponse(makeBatchList({ total: 0, batches: [] })));
     renderApp('/batches');
 
@@ -93,19 +67,5 @@ describe('navigation', () => {
       'href',
       '/batches/batch-1/proposals',
     );
-  });
-
-  it('keeps batch-scoped verification routes intact', async () => {
-    mockFetch((url) => {
-      if (url.pathname === '/masterlist/batches') {
-        return jsonResponse(makeBatchList({ total: 0, batches: [] }));
-      }
-      throw new Error(`Unexpected request ${url.pathname}`);
-    });
-
-    renderApp('/batches');
-
-    expect(await screen.findByRole('heading', { name: 'Batch history' })).toBeInTheDocument();
-    expect(screen.getByText('No upload batches')).toBeInTheDocument();
   });
 });

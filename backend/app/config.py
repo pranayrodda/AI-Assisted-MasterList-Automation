@@ -50,6 +50,13 @@ class Settings(BaseModel):
     export_directory: str = str(
         Path.home() / ".amd_masterlist_automation" / "exports"
     )
+    masterlist_artifact_dir: str = str(
+        Path.home() / ".amd_masterlist_automation" / "masterlist_versions"
+    )
+    scheduler_enabled: bool = False
+    scheduler_hour: int = Field(default=2, ge=0, le=23)
+    scheduler_minute: int = Field(default=0, ge=0, le=59)
+    scheduler_timezone: str = ""
 
 
 def get_settings() -> Settings:
@@ -123,4 +130,19 @@ def get_settings() -> Settings:
             "MASTERLIST_EXPORT_DIR",
             str(Path.home() / ".amd_masterlist_automation" / "exports"),
         ),
+        masterlist_artifact_dir=os.getenv(
+            "MASTERLIST_ARTIFACT_DIR",
+            str(
+                Path.home()
+                / ".amd_masterlist_automation"
+                / "masterlist_versions"
+            ),
+        ),
+        scheduler_enabled=os.getenv("MASTERLIST_SCHEDULER_ENABLED", "")
+        .strip()
+        .casefold()
+        in {"1", "true", "yes", "on"},
+        scheduler_hour=int(os.getenv("MASTERLIST_SCHEDULER_HOUR", "2")),
+        scheduler_minute=int(os.getenv("MASTERLIST_SCHEDULER_MINUTE", "0")),
+        scheduler_timezone=os.getenv("MASTERLIST_SCHEDULER_TIMEZONE", "").strip(),
     )
