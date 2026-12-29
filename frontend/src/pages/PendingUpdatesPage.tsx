@@ -18,6 +18,7 @@ export function PendingUpdatesPage() {
   const { reviewerId, setReviewerId } = useReviewer();
   const [proposals, setProposals] = useState<CatalogProposal[]>([]);
   const [filter, setFilter] = useState<string>('pending');
+  const [listTypeFilter, setListTypeFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -30,6 +31,7 @@ export function PendingUpdatesPage() {
     try {
       const response = await masterlistApi.listCatalogProposals({
         review_status: filter === 'all' ? undefined : filter,
+        list_type: listTypeFilter === 'all' ? undefined : listTypeFilter,
         limit: 200,
       });
       setProposals(response.proposals);
@@ -39,7 +41,7 @@ export function PendingUpdatesPage() {
     } finally {
       setLoading(false);
     }
-  }, [filter]);
+  }, [filter, listTypeFilter]);
 
   useEffect(() => {
     void load();
@@ -113,6 +115,18 @@ export function PendingUpdatesPage() {
               <option value="rejected">Rejected</option>
               <option value="needs_changes">Needs changes</option>
               <option value="all">All</option>
+            </select>
+          </label>
+          <label className="text-xs font-medium text-slate-700">
+            Category filter
+            <select
+              value={listTypeFilter}
+              onChange={(e) => setListTypeFilter(e.target.value)}
+              className="input mt-1 block w-44"
+            >
+              <option value="all">All</option>
+              <option value="CPU">AMD CPU</option>
+              <option value="Cloud instance">AWS instanceType</option>
             </select>
           </label>
         </div>

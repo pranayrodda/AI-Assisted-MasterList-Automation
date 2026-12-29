@@ -22,6 +22,7 @@ function triggerDownload(blob: Blob, filename: string) {
 
 export function JobHistoryPage() {
   const [data, setData] = useState<JobHistoryResponse | null>(null);
+  const [target, setTarget] = useState<'amd_cpu' | 'aws_instancetype'>('amd_cpu');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -49,9 +50,9 @@ export function JobHistoryPage() {
     setError(null);
     setMessage(null);
     try {
-      const result = await masterlistApi.runJobNow(false);
+      const result = await masterlistApi.runJobNow(false, target);
       setMessage(
-        `Job ${result.job_id} finished with status "${result.status}" (${result.products_discovered} products discovered, ${result.new_proposals} new + ${result.changed_proposals} changed proposals).`,
+        `Job ${result.job_id} (${target}) finished with status "${result.status}" (${result.products_discovered} products discovered, ${result.new_proposals} new + ${result.changed_proposals} changed proposals).`,
       );
       await load();
     } catch (err) {
@@ -78,14 +79,25 @@ export function JobHistoryPage() {
         title="Job History"
         description="Daily scheduled discovery job status, manual trigger, source fetch outcomes, and draft MasterList XLSX downloads. Overlapping runs are prevented and nothing is auto-published."
         actions={
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={running || Boolean(data?.scheduler.running)}
-            onClick={() => void handleRunNow()}
-          >
-            {running || data?.scheduler.running ? 'Running…' : 'Run discovery job now'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Discovery target"
+              value={target}
+              onChange={(e) => setTarget(e.target.value as 'amd_cpu' | 'aws_instancetype')}
+              className="input w-48"
+            >
+              <option value="amd_cpu">AMD CPU</option>
+              <option value="aws_instancetype">AWS instanceType</option>
+            </select>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={running || Boolean(data?.scheduler.running)}
+              onClick={() => void handleRunNow()}
+            >
+              {running || data?.scheduler.running ? 'Running…' : 'Run discovery job now'}
+            </button>
+          </div>
         }
       />
 
@@ -132,6 +144,7 @@ export function JobHistoryPage() {
                   <thead className="bg-slate-50 text-slate-600">
                     <tr>
                       <th className="px-3 py-2 text-left">Job ID</th>
+                      <th className="px-3 py-2 text-left">Target</th>
                       <th className="px-3 py-2 text-left">Trigger</th>
                       <th className="px-3 py-2 text-left">Status</th>
                       <th className="px-3 py-2 text-left">Started</th>
@@ -145,6 +158,7 @@ export function JobHistoryPage() {
                     {data.jobs.map((job) => (
                       <tr key={job.job_id}>
                         <td className="px-3 py-2 font-mono text-slate-800">{job.job_id}</td>
+                        <td className="px-3 py-2 text-slate-600">{job.target || 'amd_cpu'}</td>
                         <td className="px-3 py-2 text-slate-600">{job.trigger}</td>
                         <td className="px-3 py-2">
                           <StatusBadge tone={statusTone(job.status)}>

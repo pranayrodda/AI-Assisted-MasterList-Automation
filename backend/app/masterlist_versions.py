@@ -27,6 +27,12 @@ from typing import Any
 from pymongo import ASCENDING, DESCENDING
 from pymongo.database import Database
 
+from .aws_ec2_adapter import (
+    CATEGORY_INSTANCE_TYPE,
+    INSTANCE_TYPE_COLUMNS,
+    LIST_TYPE_INSTANCE,
+    load_aws_instancetype_reference_entries,
+)
 from .catalog_comparison import load_amd_cpu_reference_entries
 from .catalog_discovery import sku_identity_key
 from .catalog_proposals import (
@@ -143,11 +149,12 @@ def _read_rows_from_xlsx(path: Path, sheet_name: str = "MasterList") -> tuple[li
         wb.close()
 
 
-def _ordered_columns(records: list[dict[str, Any]]) -> list[str]:
-    """Preserve MasterList v3 CPUModel column order first, then any extras."""
+def _ordered_columns(records: list[dict[str, Any]], category: str = DEFAULT_CATEGORY) -> list[str]:
+    """Preserve exact MasterList v3 column order for the category."""
+    base_cols = INSTANCE_TYPE_COLUMNS if category == CATEGORY_INSTANCE_TYPE else REFERENCE_COLUMNS
     cols: list[str] = []
     seen: set[str] = set()
-    for col in REFERENCE_COLUMNS:
+    for col in base_cols:
         cols.append(col)
         seen.add(col)
     for row in records:
@@ -158,20 +165,43 @@ def _ordered_columns(records: list[dict[str, Any]]) -> list[str]:
     return cols
 
 
+def _row_identity_key(row: dict[str, Any], category: str) -> str | None:
+    if category == CATEGORY_INSTANCE_TYPE:
+        it = str(row.get("instanceType") or "").strip()
+        return it.casefold() or None
+    sku_text = str(row.get("CPUModel") or row.get("Model") or "").strip()
+    key, _ = sku_identity_key(sku_text)
+    return key
+
+
+def _row_sort_key(row: dict[str, Any], category: str) -> tuple[str, str, str]:
+    primary = str(row.get("instanceType") if category == CATEGORY_INSTANCE_TYPE else row.get("CPUModel") or "")
+    return (primary.casefold(), primary, str(row.get("Source URL") or ""))
+
+
+def _category_versions(manifest: dict[str, Any], category: str) -> list[dict[str, Any]]:
+    return sorted(
+        [
+            v
+            for v in (manifest.get("versions") or [])
+            if str(v.get("category") or DEFAULT_CATEGORY) == category
+        ],
+        key=lambda v: int(v.get("version") or 0),
+        reverse=True,
+    )
+
+
 def load_baseline_rows(
     database: Database,
     artifact_dir: str | Path,
+    category: str = DEFAULT_CATEGORY,
 ) -> tuple[list[dict[str, Any]], int | None, str]:
     """Load rows from latest published XLSX artifact, else reference entries.
 
     Returns ``(rows_copy, previous_version_or_none, source_label)``.
     """
     manifest = _load_manifest(artifact_dir)
-    versions = sorted(
-        manifest.get("versions") or [],
-        key=lambda v: int(v.get("version") or 0),
-        reverse=True,
-    )
+    versions = _category_versions(manifest, category)
     if versions:
         latest = versions[0]
         xlsx_path = _artifact_root(artifact_dir) / VERSIONS_SUBDIR / str(latest["filename"])
@@ -179,7 +209,11 @@ def load_baseline_rows(
             _headers, rows = _read_rows_from_xlsx(xlsx_path, "MasterList")
             return rows, int(latest["version"]), f"published_v{latest['version']}"
 
-    entries = load_amd_cpu_reference_entries(database)
+    entries = (
+        load_aws_instancetype_reference_entries(database)
+        if category == CATEGORY_INSTANCE_TYPE
+        else load_amd_cpu_reference_entries(database)
+    )
     records = [copy.deepcopy(entry.get("original_fields") or {}) for entry in entries]
     return records, None, "uploaded_reference_entries"
 
@@ -191,6 +225,7 @@ def render_masterlist_xlsx(
     changelog: list[dict[str, Any]] | None = None,
     evidence_rows: list[dict[str, Any]] | None = None,
     conflicts: list[dict[str, Any]] | None = None,
+    category: str = DEFAULT_CATEGORY,
 ) -> bytes:
     """Render a byte-deterministic MasterList XLSX artifact."""
     workbook = _create_workbook()
@@ -201,7 +236,7 @@ def render_masterlist_xlsx(
     for key, value in info_rows:
         info.append([key, _xlsx_cell_value(value)])
 
-    headers = _ordered_columns(records)
+    headers = _ordered_columns(records, category=category)
     data_sheet = workbook.create_sheet("MasterList")
     data_sheet.append(headers)
     for row in records:
@@ -258,6 +293,7 @@ def generate_draft_xlsx(
     run_id: str,
     findings: list[dict[str, Any]],
     built_rows: list[dict[str, Any]] | None = None,
+    category: str = DEFAULT_CATEGORY,
 ) -> dict[str, Any]:
     """Generate a draft XLSX artifact without auto-publishing or deleting rows.
 
@@ -266,14 +302,10 @@ def generate_draft_xlsx(
     is missing; new products and factual changes are recorded in Source Evidence
     for SME review and NOT applied to the published MasterList.
     """
-    records, prev_version, source_label = load_baseline_rows(database, artifact_dir)
-    records.sort(
-        key=lambda r: (
-            str(r.get("CPUModel") or "").casefold(),
-            str(r.get("CPUModel") or ""),
-            str(r.get("Source URL") or ""),
-        )
+    records, prev_version, source_label = load_baseline_rows(
+        database, artifact_dir, category=category
     )
+    records.sort(key=lambda r: _row_sort_key(r, category))
 
     built_by_sku: dict[str, dict[str, Any]] = {}
     for row in built_rows or []:
@@ -325,7 +357,7 @@ def generate_draft_xlsx(
     info_rows: list[tuple[str, Any]] = [
         ("status", "draft_not_published"),
         ("format_version", MASTERLIST_FORMAT_VERSION),
-        ("category", DEFAULT_CATEGORY),
+        ("category", category),
         ("job_id", job_id),
         ("run_id", run_id),
         ("baseline_source", source_label),
@@ -341,8 +373,10 @@ def generate_draft_xlsx(
         records=records,
         changelog=[],
         evidence_rows=evidence_rows,
+        category=category,
     )
-    filename = f"masterlist_draft_{job_id}.xlsx"
+    prefix = "instancetype_draft_" if category == CATEGORY_INSTANCE_TYPE else "masterlist_draft_"
+    filename = f"{prefix}{job_id}.xlsx"
     target = _artifact_root(artifact_dir) / DRAFTS_SUBDIR / filename
     target.write_bytes(raw)
     file_sha256 = hashlib.sha256(raw).hexdigest()
@@ -350,6 +384,7 @@ def generate_draft_xlsx(
     meta = {
         "job_id": job_id,
         "run_id": run_id,
+        "category": category,
         "filename": filename,
         "path": str(target),
         "sha256": file_sha256,
@@ -376,13 +411,14 @@ def publish_approved_version(
     confirm: bool,
     run_id: str | None = None,
     built_rows: list[dict[str, Any]] | None = None,
+    category: str = DEFAULT_CATEGORY,
 ) -> dict[str, Any]:
     """Publish the next MasterList XLSX artifact applying ONLY approved proposals.
 
     Requires explicit ``confirm=True`` and non-blank ``reviewer_id``.
     Never deletes absent products, preserves existing values when evidence is
-    missing, re-validates approved proposals against stored snapshots, and
-    writes an immutable ``versions/masterlist_v{N}.xlsx`` artifact.
+    missing, re-validates approved proposals against stored snapshots/findings,
+    and writes an immutable versioned XLSX artifact.
     """
     if not confirm:
         raise MasterListVersionError(
@@ -393,21 +429,25 @@ def publish_approved_version(
     if not publisher:
         raise MasterListVersionError(422, "reviewer_id must not be blank.")
 
-    records, prev_version, source_label = load_baseline_rows(database, artifact_dir)
-    by_sku: dict[str, list[dict[str, Any]]] = {}
+    target_list_type = LIST_TYPE_INSTANCE if category == CATEGORY_INSTANCE_TYPE else "CPU"
+    base_cols = INSTANCE_TYPE_COLUMNS if category == CATEGORY_INSTANCE_TYPE else REFERENCE_COLUMNS
+
+    records, prev_version, source_label = load_baseline_rows(
+        database, artifact_dir, category=category
+    )
+    by_key: dict[str, list[dict[str, Any]]] = {}
     for row in records:
-        sku_text = str(row.get("CPUModel") or row.get("Model") or "").strip()
-        key, _ = sku_identity_key(sku_text)
+        key = _row_identity_key(row, category)
         if key is not None:
-            by_sku.setdefault(key, []).append(row)
+            by_key.setdefault(key, []).append(row)
 
-    built_by_sku: dict[str, dict[str, Any]] = {}
+    built_by_key: dict[str, dict[str, Any]] = {}
     for row in built_rows or []:
-        key, _ = sku_identity_key(str(row.get("CPUModel") or ""))
+        key = _row_identity_key(row, category)
         if key:
-            built_by_sku[key] = row
+            built_by_key[key] = row
 
-    query: dict[str, Any] = {}
+    query: dict[str, Any] = {"list_type": target_list_type}
     if run_id:
         query["run_id"] = run_id
     all_proposals = list(
@@ -420,10 +460,11 @@ def publish_approved_version(
     ignored_rejected = sum(1 for p in all_proposals if p.get("review_status") == STATUS_REJECTED)
     ignored_changes = sum(1 for p in all_proposals if p.get("review_status") == STATUS_NEEDS_CHANGES)
 
-    # Detect conflicting approved proposals targeting the same (sku, field).
+    # Detect conflicting approved proposals targeting the same (key, field).
     by_target: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for p in approved:
-        k, _ = sku_identity_key(str(p.get("sku") or ""))
+        raw_id = str(p.get("sku") or p.get("model") or "").strip()
+        k = raw_id.casefold() if category == CATEGORY_INSTANCE_TYPE else sku_identity_key(raw_id)[0]
         if k:
             by_target.setdefault((k, str(p.get("field") or "").casefold()), []).append(p)
     conflicting_targets = {
@@ -435,10 +476,16 @@ def publish_approved_version(
     changelog: list[dict[str, Any]] = []
     conflicts: list[dict[str, Any]] = []
     for proposal in approved:
-        sku = str(proposal.get("sku") or "").strip().upper()
-        key, key_reason = sku_identity_key(sku)
+        raw_sku = str(proposal.get("sku") or proposal.get("model") or "").strip()
+        if category == CATEGORY_INSTANCE_TYPE:
+            key = raw_sku.casefold() or None
+            key_reason = None if key else "missing_instance_type"
+            display_sku = raw_sku
+        else:
+            display_sku = raw_sku.upper()
+            key, key_reason = sku_identity_key(display_sku)
         if key is None:
-            conflicts.append({"proposal_id": proposal["proposal_id"], "reason": f"invalid_sku:{key_reason}"})
+            conflicts.append({"proposal_id": proposal["proposal_id"], "reason": f"invalid_identity:{key_reason}"})
             continue
         target_key = (key, str(proposal.get("field") or "").casefold())
         if target_key in conflicting_targets:
@@ -461,15 +508,19 @@ def publish_approved_version(
         approver = str((decision or {}).get("reviewer_id") or proposal.get("reviewed_by") or "")
 
         if proposal.get("proposal_type") == PROPOSAL_TYPE_UPDATE:
-            targets = by_sku.get(key, [])
+            targets = by_key.get(key, [])
             if not targets:
-                conflicts.append({"proposal_id": proposal["proposal_id"], "reason": "reference_sku_not_found"})
+                conflicts.append({"proposal_id": proposal["proposal_id"], "reason": "reference_entry_not_found"})
                 continue
             target_col = str(proposal.get("reference_column") or proposal.get("field") or "")
             for target in targets:
                 mapped = map_entry_fields(target)
                 field_key = str(proposal.get("field") or "")
-                col_name = mapped[field_key][0] if field_key in mapped else target_col
+                col_name = (
+                    target_col
+                    if category == CATEGORY_INSTANCE_TYPE
+                    else (mapped[field_key][0] if field_key in mapped else target_col)
+                )
                 current_val = target.get(col_name)
                 expected_old = proposal.get("old_value")
                 if normalize_text(current_val) != normalize_text(expected_old):
@@ -489,7 +540,7 @@ def publish_approved_version(
                         "action": PROPOSAL_TYPE_UPDATE,
                         "proposal_id": proposal["proposal_id"],
                         "run_id": str(proposal.get("run_id") or ""),
-                        "sku": sku,
+                        "sku": display_sku,
                         "model": clean_display_text(proposal.get("model") or ""),
                         "column": col_name,
                         "old_value": current_val,
@@ -503,31 +554,38 @@ def publish_approved_version(
                     }
                 )
         elif proposal.get("proposal_type") == PROPOSAL_TYPE_ADD:
-            if key in by_sku:
-                conflicts.append({"proposal_id": proposal["proposal_id"], "reason": "sku_already_exists"})
+            if key in by_key:
+                conflicts.append({"proposal_id": proposal["proposal_id"], "reason": "entry_already_exists"})
                 continue
-            built_match = built_by_sku.get(key)
-            new_row: dict[str, Any] = {col: "" for col in REFERENCE_COLUMNS}
+            built_match = built_by_key.get(key)
+            new_row: dict[str, Any] = {col: "" for col in base_cols}
             if built_match is not None:
-                for col in REFERENCE_COLUMNS:
+                for col in base_cols:
                     if built_match.get(col):
                         new_row[col] = str(built_match[col])
-            new_row["CPUModel"] = sku
-            new_row["Model"] = clean_display_text(proposal.get("model") or new_row.get("Model") or "")
-            new_row["CPUManufacturer"] = new_row.get("CPUManufacturer") or "AMD"
-            new_row["Source URL"] = str(proposal.get("source_url") or new_row.get("Source URL") or "")
+            if category == CATEGORY_INSTANCE_TYPE:
+                new_row["instanceType"] = display_sku
+                new_row["CloudProvider"] = "AWS"
+                new_row["Source URL"] = str(proposal.get("source_url") or new_row.get("Source URL") or "")
+                cl_col, cl_new = "instanceType", display_sku
+            else:
+                new_row["CPUModel"] = display_sku
+                new_row["Model"] = clean_display_text(proposal.get("model") or new_row.get("Model") or "")
+                new_row["CPUManufacturer"] = new_row.get("CPUManufacturer") or "AMD"
+                new_row["Source URL"] = str(proposal.get("source_url") or new_row.get("Source URL") or "")
+                cl_col, cl_new = "CPUModel", new_row["Model"]
             records.append(new_row)
-            by_sku.setdefault(key, []).append(new_row)
+            by_key.setdefault(key, []).append(new_row)
             changelog.append(
                 {
                     "action": PROPOSAL_TYPE_ADD,
                     "proposal_id": proposal["proposal_id"],
                     "run_id": str(proposal.get("run_id") or ""),
-                    "sku": sku,
-                    "model": new_row["Model"],
-                    "column": "CPUModel",
+                    "sku": display_sku,
+                    "model": str(new_row.get("Model") or display_sku),
+                    "column": cl_col,
                     "old_value": "",
-                    "new_value": new_row["Model"],
+                    "new_value": cl_new,
                     "evidence_snippet": str(proposal.get("evidence_snippet") or ""),
                     "source_url": str(proposal.get("source_url") or ""),
                     "snapshot_hash": str(proposal.get("snapshot_hash") or ""),
@@ -537,27 +595,22 @@ def publish_approved_version(
                 }
             )
 
-    records.sort(
-        key=lambda r: (
-            str(r.get("CPUModel") or "").casefold(),
-            str(r.get("CPUModel") or ""),
-            str(r.get("Source URL") or ""),
-        )
-    )
+    records.sort(key=lambda r: _row_sort_key(r, category))
     changelog.sort(
         key=lambda c: (c["action"], c["sku"].casefold(), c["column"], c["proposal_id"])
     )
 
     manifest = _load_manifest(artifact_dir)
+    cat_versions = _category_versions(manifest, category)
     next_version = (
-        max((int(v.get("version") or 0) for v in manifest.get("versions") or []), default=0) + 1
+        max((int(v.get("version") or 0) for v in cat_versions), default=0) + 1
     )
     content_hash = _records_content_hash(records, changelog)
     info_rows: list[tuple[str, Any]] = [
         ("status", "published"),
         ("format_version", MASTERLIST_FORMAT_VERSION),
         ("version", next_version),
-        ("category", DEFAULT_CATEGORY),
+        ("category", category),
         ("previous_version", prev_version if prev_version is not None else "reference_v3"),
         ("baseline_source", source_label),
         ("run_id", run_id or ""),
@@ -575,8 +628,10 @@ def publish_approved_version(
         records=records,
         changelog=changelog,
         conflicts=conflicts,
+        category=category,
     )
-    filename = f"masterlist_v{next_version}.xlsx"
+    file_prefix = "instancetype_v" if category == CATEGORY_INSTANCE_TYPE else "masterlist_v"
+    filename = f"{file_prefix}{next_version}.xlsx"
     target = _artifact_root(artifact_dir) / VERSIONS_SUBDIR / filename
     target.write_bytes(raw)
     file_sha256 = hashlib.sha256(raw).hexdigest()
@@ -584,7 +639,7 @@ def publish_approved_version(
     entry = {
         "version": next_version,
         "status": "published",
-        "category": DEFAULT_CATEGORY,
+        "category": category,
         "filename": filename,
         "path": str(target),
         "sha256": file_sha256,
@@ -606,8 +661,13 @@ def publish_approved_version(
     return {**entry, "changelog": changelog, "conflicts": conflicts}
 
 
-def list_published_versions(artifact_dir: str | Path) -> list[dict[str, Any]]:
+def list_published_versions(
+    artifact_dir: str | Path,
+    category: str | None = None,
+) -> list[dict[str, Any]]:
     manifest = _load_manifest(artifact_dir)
+    if category:
+        return _category_versions(manifest, category)
     versions = list(manifest.get("versions") or [])
     versions.sort(key=lambda v: int(v.get("version") or 0), reverse=True)
     return versions
@@ -617,11 +677,13 @@ def get_current_masterlist_view(
     database: Database,
     artifact_dir: str | Path,
     *,
+    category: str = DEFAULT_CATEGORY,
     limit: int = 200,
     offset: int = 0,
 ) -> dict[str, Any]:
     """Return current published MasterList (or baseline preview if none published)."""
-    versions = list_published_versions(artifact_dir)
+    base_cols = INSTANCE_TYPE_COLUMNS if category == CATEGORY_INSTANCE_TYPE else REFERENCE_COLUMNS
+    versions = list_published_versions(artifact_dir, category=category)
     if versions:
         latest = versions[0]
         path = _artifact_root(artifact_dir) / VERSIONS_SUBDIR / str(latest["filename"])
@@ -631,33 +693,27 @@ def get_current_masterlist_view(
             return {
                 "published": True,
                 "version": latest["version"],
-                "category": latest.get("category", DEFAULT_CATEGORY),
+                "category": latest.get("category", category),
                 "last_updated": latest.get("published_at"),
                 "published_by": latest.get("published_by"),
                 "sha256": latest.get("sha256"),
                 "content_hash": latest.get("content_hash"),
                 "filename": latest.get("filename"),
-                "download_url": f"/masterlist/published/versions/{latest['version']}/download",
-                "columns": headers or list(REFERENCE_COLUMNS),
+                "download_url": f"/masterlist/published/versions/{latest['version']}/download?category={category}",
+                "columns": headers or list(base_cols),
                 "total_rows": len(rows),
                 "rows": rows[max(offset, 0) : max(offset, 0) + max(1, min(limit, 500))],
                 "changelog": changelog,
                 "previous_versions": versions[1:],
             }
 
-    records, _prev, _source = load_baseline_rows(database, artifact_dir)
-    records.sort(
-        key=lambda r: (
-            str(r.get("CPUModel") or "").casefold(),
-            str(r.get("CPUModel") or ""),
-            str(r.get("Source URL") or ""),
-        )
-    )
-    columns = _ordered_columns(records)
+    records, _prev, _source = load_baseline_rows(database, artifact_dir, category=category)
+    records.sort(key=lambda r: _row_sort_key(r, category))
+    columns = _ordered_columns(records, category=category)
     return {
         "published": False,
         "version": None,
-        "category": DEFAULT_CATEGORY,
+        "category": category,
         "last_updated": None,
         "published_by": None,
         "sha256": None,
@@ -675,8 +731,10 @@ def get_current_masterlist_view(
 def read_published_version_bytes(
     artifact_dir: str | Path,
     version: int,
+    *,
+    category: str | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    for item in list_published_versions(artifact_dir):
+    for item in list_published_versions(artifact_dir, category=category):
         if int(item.get("version") or 0) == version:
             path = _artifact_root(artifact_dir) / VERSIONS_SUBDIR / str(item["filename"])
             if not path.exists():

@@ -293,7 +293,7 @@ export const masterlistApi = {
     return { blob, filename };
   },
 
-  listCatalogProposals(params: { run_id?: string; review_status?: string; limit?: number; offset?: number } = {}) {
+  listCatalogProposals(params: { run_id?: string; review_status?: string; list_type?: string; limit?: number; offset?: number } = {}) {
     return request<CatalogProposalListResponse>(
       `/masterlist/catalog/proposals${queryString(params)}`,
     );
@@ -315,28 +315,28 @@ export const masterlistApi = {
     );
   },
 
-  getCurrentMasterList(limit = 200, offset = 0) {
+  getCurrentMasterList(limit = 200, offset = 0, category: 'CPU' | 'instanceType' = 'CPU') {
     return request<CurrentMasterListResponse>(
-      `/masterlist/published/current${queryString({ limit, offset })}`,
+      `/masterlist/published/current${queryString({ limit, offset, category })}`,
     );
   },
 
-  listPublishedVersions() {
+  listPublishedVersions(category?: 'CPU' | 'instanceType') {
     return request<{ total: number; versions: PublishedVersionSummary[] }>(
-      '/masterlist/published/versions',
+      `/masterlist/published/versions${queryString({ category })}`,
     );
   },
 
-  publishMasterList(body: { reviewer_id: string; confirm: boolean; run_id?: string }) {
+  publishMasterList(body: { reviewer_id: string; confirm: boolean; run_id?: string; category?: 'CPU' | 'instanceType' }) {
     return request<PublishedVersionSummary & { changelog: Record<string, unknown>[]; conflicts: Record<string, unknown>[] }>(
       '/masterlist/published/publish',
       { method: 'POST', json: body },
     );
   },
 
-  async downloadPublishedVersion(version: number): Promise<{ blob: Blob; filename: string }> {
+  async downloadPublishedVersion(version: number, category?: 'CPU' | 'instanceType'): Promise<{ blob: Blob; filename: string }> {
     const response = await fetch(
-      `${API_BASE_URL}/masterlist/published/versions/${encodeURIComponent(String(version))}/download`,
+      `${API_BASE_URL}/masterlist/published/versions/${encodeURIComponent(String(version))}/download${queryString({ category })}`,
     );
     if (!response.ok) throw await toApiError(response);
     const blob = await response.blob();
@@ -366,10 +366,10 @@ export const masterlistApi = {
     );
   },
 
-  runJobNow(refresh = false) {
+  runJobNow(refresh = false, target: 'amd_cpu' | 'aws_instancetype' = 'amd_cpu') {
     return request<DiscoveryJobRun>('/masterlist/jobs/run', {
       method: 'POST',
-      json: { refresh },
+      json: { refresh, target },
     });
   },
 };

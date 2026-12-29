@@ -207,6 +207,8 @@ export interface SchedulerStatus {
 
 export interface DiscoveryJobRun {
   job_id: string;
+  target?: string;
+  category?: string;
   trigger: string;
   status: string;
   started_at: string;

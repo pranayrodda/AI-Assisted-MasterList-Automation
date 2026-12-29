@@ -201,10 +201,13 @@ class PublishMasterListRequest(BaseModel):
     reviewer_id: str = PydanticField(min_length=1, max_length=200)
     confirm: bool = False
     run_id: str | None = None
+    category: Literal["CPU", "instanceType"] = "CPU"
 
 
 class RunJobRequest(BaseModel):
     refresh: bool = False
+    target: Literal["amd_cpu", "aws_instancetype"] = "amd_cpu"
+    max_instances: int | None = PydanticField(default=None, ge=1, le=5000)
 
 
 def _run_scheduled_discovery() -> None:
@@ -1354,6 +1357,7 @@ def list_masterlist_catalog_proposals(
     run_id: str | None = Query(default=None),
     review_status: str | None = Query(default=None),
     proposal_type: str | None = Query(default=None),
+    list_type: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
@@ -1365,6 +1369,7 @@ def list_masterlist_catalog_proposals(
             run_id=run_id,
             review_status=review_status,
             proposal_type=proposal_type,
+            list_type=list_type,
             limit=limit,
             offset=offset,
         )
@@ -1421,6 +1426,7 @@ def decide_masterlist_catalog_proposal(
 
 @app.get("/masterlist/published/current", tags=["masterlist"])
 def get_published_masterlist_current(
+    category: Literal["CPU", "instanceType"] = Query(default="CPU"),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
@@ -1431,6 +1437,7 @@ def get_published_masterlist_current(
         return get_current_masterlist_view(
             database,
             settings.masterlist_artifact_dir,
+            category=category,
             limit=limit,
             offset=offset,
         )
@@ -1445,10 +1452,12 @@ def get_published_masterlist_current(
 
 
 @app.get("/masterlist/published/versions", tags=["masterlist"])
-def get_published_masterlist_versions() -> dict[str, Any]:
+def get_published_masterlist_versions(
+    category: Literal["CPU", "instanceType"] | None = Query(default=None),
+) -> dict[str, Any]:
     """Return immutable published MasterList version history from XLSX artifacts."""
     settings = get_settings()
-    versions = list_published_versions(settings.masterlist_artifact_dir)
+    versions = list_published_versions(settings.masterlist_artifact_dir, category=category)
     return {"total": len(versions), "versions": versions}
 
 
@@ -1456,11 +1465,16 @@ def get_published_masterlist_versions() -> dict[str, Any]:
     "/masterlist/published/versions/{version}/download",
     tags=["masterlist"],
 )
-def download_published_masterlist_version(version: int) -> Response:
+def download_published_masterlist_version(
+    version: int,
+    category: Literal["CPU", "instanceType"] | None = Query(default=None),
+) -> Response:
     """Download a published MasterList XLSX artifact by version number."""
     settings = get_settings()
     try:
-        content, meta = read_published_version_bytes(settings.masterlist_artifact_dir, version)
+        content, meta = read_published_version_bytes(
+            settings.masterlist_artifact_dir, version, category=category
+        )
     except MasterListVersionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     filename = str(meta.get("filename") or f"masterlist_v{version}.xlsx")
@@ -1502,14 +1516,19 @@ def publish_masterlist_version(body: PublishMasterListRequest) -> dict[str, Any]
     try:
         database = _local_upload_database()
         settings = get_settings()
-        evaluation = build_and_evaluate_cpu_list(database, user_agent=settings.catalog_user_agent)
+        built_rows = (
+            build_and_evaluate_cpu_list(database, user_agent=settings.catalog_user_agent).get("built_rows")
+            if body.category == "CPU"
+            else None
+        )
         return publish_approved_version(
             database,
             settings.masterlist_artifact_dir,
             reviewer_id=body.reviewer_id,
             confirm=body.confirm,
             run_id=body.run_id,
-            built_rows=evaluation.get("built_rows"),
+            built_rows=built_rows,
+            category=body.category,
         )
     except MasterListVersionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -1582,7 +1601,9 @@ def trigger_masterlist_job(body: RunJobRequest | None = None) -> dict[str, Any]:
             database,
             settings,
             trigger="manual",
+            target=body.target if body else "amd_cpu",
             refresh=bool(body.refresh) if body else False,
+            max_instances=body.max_instances if body else None,
         )
     except JobAlreadyRunningError as exc:
         raise HTTPException(

@@ -23,6 +23,7 @@ function triggerDownload(blob: Blob, filename: string) {
 
 export function MasterListPage() {
   const { reviewerId, setReviewerId } = useReviewer();
+  const [category, setCategory] = useState<'CPU' | 'instanceType'>('CPU');
   const [data, setData] = useState<CurrentMasterListResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,14 +36,14 @@ export function MasterListPage() {
     setLoading(true);
     setError(null);
     try {
-      setData(await masterlistApi.getCurrentMasterList(200, 0));
+      setData(await masterlistApi.getCurrentMasterList(200, 0, category));
     } catch (err) {
       setError(errorMessage(err));
       setData(null);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [category]);
 
   useEffect(() => {
     void load();
@@ -52,7 +53,7 @@ export function MasterListPage() {
     setDownloading(version);
     setError(null);
     try {
-      const { blob, filename } = await masterlistApi.downloadPublishedVersion(version);
+      const { blob, filename } = await masterlistApi.downloadPublishedVersion(version, category);
       triggerDownload(blob, filename);
     } catch (err) {
       setError(errorMessage(err));
@@ -70,9 +71,10 @@ export function MasterListPage() {
       const result = await masterlistApi.publishMasterList({
         reviewer_id: reviewerId.trim(),
         confirm: true,
+        category,
       });
       setActionMessage(
-        `Published MasterList v${result.version} (${result.applied_count} approved changes applied, ${result.conflict_count} conflicts blocked, ${result.pending_ignored} pending ignored).`,
+        `Published ${category} MasterList v${result.version} (${result.applied_count} approved changes applied, ${result.conflict_count} conflicts blocked, ${result.pending_ignored} pending ignored).`,
       );
       setConfirmPublish(false);
       await load();
@@ -90,16 +92,27 @@ export function MasterListPage() {
         title="MasterList"
         description="Current published MasterList XLSX artifact and immutable version history. Publishing applies only SME-approved updates after explicit confirmation and never modifies original reference files."
         actions={
-          data?.published && data.version !== null ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={downloading === data.version}
-              onClick={() => void handleDownload(data.version!)}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="MasterList category"
+              value={category}
+              onChange={(e) => setCategory(e.target.value as 'CPU' | 'instanceType')}
+              className="input w-40"
             >
-              {downloading === data.version ? 'Downloading…' : `Download v${data.version} XLSX`}
-            </button>
-          ) : null
+              <option value="CPU">CPU (AMD)</option>
+              <option value="instanceType">instanceType (AWS)</option>
+            </select>
+            {data?.published && data.version !== null ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={downloading === data.version}
+                onClick={() => void handleDownload(data.version!)}
+              >
+                {downloading === data.version ? 'Downloading…' : `Download v${data.version} XLSX`}
+              </button>
+            ) : null}
+          </div>
         }
       />
 
@@ -176,7 +189,10 @@ export function MasterListPage() {
                   MasterList columns &amp; values
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Showing {data.rows.length} of {data.total_rows} rows • CPUModel = SKU, Model = full name
+                  Showing {data.rows.length} of {data.total_rows} rows •{' '}
+                  {category === 'instanceType'
+                    ? 'Exact 21-column MasterList_v3_instanceType schema'
+                    : 'CPUModel = SKU, Model = full name'}
                 </p>
               </div>
             </div>

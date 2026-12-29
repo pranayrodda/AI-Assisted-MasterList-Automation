@@ -21,6 +21,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pymongo import DESCENDING
 from pymongo.database import Database
 
+from .aws_ec2_adapter import (
+    AwsEc2Adapter,
+    CATEGORY_INSTANCE_TYPE,
+    default_aws_ec2_csv_url,
+)
 from .catalog_comparison import (
     compare_catalog_products,
     load_amd_cpu_reference_entries,
@@ -31,7 +36,10 @@ from .catalog_discovery import (
     make_fetcher,
     parse_catalog_urls,
 )
-from .catalog_proposals import generate_proposals_for_run
+from .catalog_proposals import (
+    generate_aws_proposals_for_run,
+    generate_proposals_for_run,
+)
 from .catalog_report import write_catalog_report
 from .catalog_run_store import ensure_catalog_run_indexes, persist_catalog_run
 from .config import Settings
@@ -114,21 +122,32 @@ def is_job_running() -> bool:
     return _RUN_LOCK.locked()
 
 
+TARGET_AMD_CPU = "amd_cpu"
+TARGET_AWS_INSTANCE_TYPE = "aws_instancetype"
+SUPPORTED_TARGETS = (TARGET_AMD_CPU, TARGET_AWS_INSTANCE_TYPE)
+
+
 def run_discovery_job(
     database: Database,
     settings: Settings,
     *,
     trigger: str = "manual",
+    target: str = TARGET_AMD_CPU,
     refresh: bool = False,
     fetcher: OfficialSourceFetcher | None = None,
+    aws_adapter: AwsEc2Adapter | None = None,
+    max_instances: int | None = None,
     catalog_urls: list[str] | None = None,
     report_path: str | None = None,
     lock: threading.Lock | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded, non-overlapping source-driven discovery job.
 
+    Supports ``target="amd_cpu"`` and ``target="aws_instancetype"``.
     Raises ``JobAlreadyRunningError`` if another run currently holds the lock.
     """
+    if target not in SUPPORTED_TARGETS:
+        raise ValueError(f"Unsupported discovery target: {target!r}")
     active_lock = lock or _RUN_LOCK
     if not active_lock.acquire(blocking=False):
         raise JobAlreadyRunningError("A discovery job is already running.")
@@ -137,15 +156,21 @@ def run_discovery_job(
     job_id = f"job-{started_at.strftime('%Y%m%dT%H%M%SZ')}-{uuid4().hex[:8]}"
     ensure_job_indexes(database)
 
-    raw_urls = (
-        list(catalog_urls)
-        if catalog_urls is not None
-        else parse_catalog_urls(settings.amd_epyc_catalog_urls)
-    )
+    if target == TARGET_AWS_INSTANCE_TYPE:
+        aws_url = settings.aws_ec2_pricing_url or default_aws_ec2_csv_url(settings.aws_ec2_pricing_region)
+        raw_urls = [aws_url]
+    else:
+        raw_urls = (
+            list(catalog_urls)
+            if catalog_urls is not None
+            else parse_catalog_urls(settings.amd_epyc_catalog_urls)
+        )
     unique_urls, duplicate_count = deduplicate_urls(raw_urls)
 
     job_doc: dict[str, Any] = {
         "job_id": job_id,
+        "target": target,
+        "category": CATEGORY_INSTANCE_TYPE if target == TARGET_AWS_INSTANCE_TYPE else "CPU",
         "trigger": trigger,
         "status": JOB_STATUS_RUNNING,
         "started_at": started_at,
@@ -170,6 +195,69 @@ def run_discovery_job(
     database[JOB_RUNS_COLLECTION].insert_one(dict(job_doc))
 
     try:
+        if target == TARGET_AWS_INSTANCE_TYPE:
+            adapter = aws_adapter or AwsEc2Adapter(settings)
+            aws_result = adapter.run(
+                database,
+                source_url=unique_urls[0] if unique_urls else None,
+                max_instances=max_instances,
+            )
+            ensure_catalog_run_indexes(database)
+            persist_catalog_run(
+                database,
+                run_id=aws_result.run_id,
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc),
+                metrics=aws_result.metrics,
+                config={
+                    "target": target,
+                    "source_url": aws_result.source_url,
+                    "max_instances": max_instances or settings.aws_ec2_max_instances,
+                    "rows_scanned": aws_result.rows_scanned,
+                    "user_agent": settings.catalog_user_agent,
+                    "trigger": trigger,
+                },
+                report_sha256="",
+                report_path="",
+                findings=aws_result.findings,
+                recall_gaps=aws_result.recall_gaps,
+                report_xlsx=None,
+            )
+            proposal_summary = generate_aws_proposals_for_run(
+                database,
+                aws_result.run_id,
+                aws_result.findings,
+                dry_run=False,
+            )
+            draft_meta = generate_draft_xlsx(
+                database,
+                settings.masterlist_artifact_dir,
+                job_id=job_id,
+                run_id=aws_result.run_id,
+                findings=aws_result.findings,
+                built_rows=aws_result.instances,
+                category=CATEGORY_INSTANCE_TYPE,
+            )
+            finished_at = datetime.now(timezone.utc)
+            updates = {
+                "status": JOB_STATUS_COMPLETED,
+                "finished_at": finished_at,
+                "sources_successful": 1,
+                "sources_failed": 0,
+                "sources_skipped": duplicate_count,
+                "products_discovered": len(aws_result.instances),
+                "new_proposals": int(proposal_summary.get("add_count") or 0),
+                "changed_proposals": int(proposal_summary.get("update_count") or 0),
+                "unchanged_count": int(aws_result.metrics.get("existing_verified") or 0),
+                "run_id": aws_result.run_id,
+                "draft_filename": draft_meta.get("filename"),
+                "draft_sha256": draft_meta.get("sha256"),
+                "errors": [],
+            }
+            database[JOB_RUNS_COLLECTION].update_one({"job_id": job_id}, {"$set": updates})
+            job_doc.update(updates)
+            return job_doc
+
         ensure_source_registry_indexes(database)
         seed_source_registry(database, settings)
         active_fetcher = fetcher or make_fetcher(settings)

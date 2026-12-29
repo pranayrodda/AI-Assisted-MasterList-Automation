@@ -408,6 +408,7 @@ def list_catalog_proposals(
     run_id: str | None = None,
     review_status: str | None = None,
     proposal_type: str | None = None,
+    list_type: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -418,6 +419,8 @@ def list_catalog_proposals(
         query["review_status"] = review_status
     if proposal_type:
         query["proposal_type"] = proposal_type
+    if list_type:
+        query["list_type"] = list_type
     collection = database[CATALOG_PROPOSALS_COLLECTION]
     total = collection.count_documents(query)
     rows = []
@@ -534,11 +537,105 @@ def _next_export_version(database: Database) -> int:
     return int(latest["version"]) + 1 if latest and isinstance(latest.get("version"), int) else 1
 
 
+def generate_aws_proposals_for_run(
+    database: Database,
+    run_id: str,
+    findings: list[dict[str, Any]],
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Generate pending SME proposals from AWS EC2 instanceType findings.
+
+    Idempotent by ``(run_id, model, field)``. Never auto-approves.
+    """
+    if not dry_run:
+        ensure_catalog_proposal_indexes(database)
+    now = _utc_now()
+    proposals_col = database[CATALOG_PROPOSALS_COLLECTION]
+    candidates: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    created = 0
+    existing = 0
+
+    for finding in findings:
+        category = str(finding.get("category") or "")
+        if category == CATEGORY_EXISTING_CHANGED:
+            proposal_type = PROPOSAL_TYPE_UPDATE
+            proposal_label = PROPOSAL_LABEL_UPDATE
+        elif category == CATEGORY_NEW_PRODUCT:
+            proposal_type = PROPOSAL_TYPE_ADD
+            proposal_label = PROPOSAL_LABEL_ADD
+        else:
+            continue
+        model = str(finding.get("model") or "").strip()
+        field = str(finding.get("field") or "").strip()
+        snippet = str(finding.get("evidence_snippet") or "").strip()
+        if not model or not field or not snippet:
+            continue
+        pkey = _proposal_key(run_id=run_id, model=model, field=field)
+        if pkey in seen_keys:
+            existing += 1
+            continue
+        seen_keys.add(pkey)
+        proposal = {
+            "proposal_id": pkey,
+            "proposal_key": pkey,
+            "run_id": run_id,
+            "proposal_type": proposal_type,
+            "proposal_label": proposal_label,
+            "requires_sme_approval": True,
+            "category": category,
+            "list_type": str(finding.get("list_type") or "Cloud instance"),
+            "sku": model,
+            "model": model,
+            "field": field,
+            "reference_column": field,
+            "old_value": "" if finding.get("old_value") is None else str(finding.get("old_value")),
+            "proposed_value": "" if finding.get("new_value") is None else str(finding.get("new_value")),
+            "source_url": str(finding.get("source_url") or ""),
+            "snapshot_hash": str(finding.get("snapshot_hash") or ""),
+            "snapshot_id": None,
+            "evidence_snippet": snippet,
+            "evidence_verified": True,
+            "reason": str(finding.get("reason") or ""),
+            "candidate_suggestions": [],
+            "review_status": STATUS_PENDING,
+            "proposal_version": 1,
+            "reviewed_at": None,
+            "reviewed_by": None,
+            "latest_decision_id": None,
+        }
+        candidates.append(proposal)
+        if proposals_col.find_one({"proposal_key": pkey}, {"proposal_id": 1}) is not None:
+            existing += 1
+            continue
+        if not dry_run:
+            to_insert = dict(proposal)
+            to_insert["created_at"] = now
+            to_insert["updated_at"] = now
+            proposals_col.insert_one(to_insert)
+        created += 1
+
+    update_count = sum(1 for item in candidates if item["proposal_type"] == PROPOSAL_TYPE_UPDATE)
+    add_count = sum(1 for item in candidates if item["proposal_type"] == PROPOSAL_TYPE_ADD)
+    return {
+        "run_id": run_id,
+        "dry_run": dry_run,
+        "total_candidates": len(candidates),
+        "update_count": update_count,
+        "add_count": add_count,
+        "created": created,
+        "existing": existing,
+        "skipped": [],
+        "proposals": candidates,
+    }
+
+
 def _validate_approved_proposal_for_export(
     database: Database,
     proposal: dict[str, Any],
 ) -> tuple[bool, str | None, dict[str, Any] | None]:
-    """Re-validate an approved proposal's decision and stored snapshot evidence."""
+    """Re-validate an approved proposal's decision and stored evidence."""
     decision_id = proposal.get("latest_decision_id")
     if not decision_id:
         return False, "missing_decision_record", None
@@ -550,6 +647,19 @@ def _validate_approved_proposal_for_export(
         return False, "invalid_or_missing_approve_decision", None
     if int(decision.get("decision_version") or 0) != int(proposal.get("proposal_version") or -1):
         return False, "decision_version_mismatch", decision
+    if str(proposal.get("list_type") or "") == "Cloud instance":
+        finding = database[CATALOG_FINDINGS_COLLECTION].find_one(
+            {
+                "run_id": proposal.get("run_id"),
+                "model": proposal.get("model"),
+                "field": proposal.get("field"),
+                "snapshot_hash": proposal.get("snapshot_hash"),
+            },
+            {"_id": 0, "evidence_snippet": 1},
+        )
+        if finding is None or not str(finding.get("evidence_snippet") or "").strip():
+            return False, "stale_finding_evidence:finding_not_found", decision
+        return True, None, decision
     ok, _snap_id, snap_err = _verify_snippet_in_snapshot(
         database,
         source_url=str(proposal.get("source_url") or ""),

@@ -34,7 +34,7 @@ class Settings(BaseModel):
     mongodb_server_selection_timeout_ms: int = Field(default=5000, gt=0)
     official_source_domains: str = (
         "amd.com,intel.com,dell.com,aws.amazon.com,"
-        "learn.microsoft.com,cloud.google.com"
+        "pricing.us-east-1.amazonaws.com,learn.microsoft.com,cloud.google.com"
     )
     source_fetch_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     source_fetch_max_bytes: int = Field(default=2 * 1024 * 1024, gt=0, le=20 * 1024 * 1024)
@@ -57,6 +57,10 @@ class Settings(BaseModel):
     scheduler_hour: int = Field(default=2, ge=0, le=23)
     scheduler_minute: int = Field(default=0, ge=0, le=59)
     scheduler_timezone: str = ""
+    aws_ec2_pricing_region: str = "us-east-1"
+    aws_ec2_pricing_url: str = ""
+    aws_ec2_max_rows_scanned: int = Field(default=500000, ge=1)
+    aws_ec2_max_instances: int = Field(default=500, ge=1, le=5000)
 
 
 def get_settings() -> Settings:
@@ -87,7 +91,7 @@ def get_settings() -> Settings:
             "OFFICIAL_SOURCE_DOMAINS",
             (
                 "amd.com,intel.com,dell.com,aws.amazon.com,"
-                "learn.microsoft.com,cloud.google.com"
+                "pricing.us-east-1.amazonaws.com,learn.microsoft.com,cloud.google.com"
             ),
         ),
         source_fetch_timeout_seconds=float(
@@ -145,4 +149,8 @@ def get_settings() -> Settings:
         scheduler_hour=int(os.getenv("MASTERLIST_SCHEDULER_HOUR", "2")),
         scheduler_minute=int(os.getenv("MASTERLIST_SCHEDULER_MINUTE", "0")),
         scheduler_timezone=os.getenv("MASTERLIST_SCHEDULER_TIMEZONE", "").strip(),
+        aws_ec2_pricing_region=os.getenv("AWS_EC2_PRICING_REGION", "us-east-1").strip() or "us-east-1",
+        aws_ec2_pricing_url=os.getenv("AWS_EC2_PRICING_URL", "").strip(),
+        aws_ec2_max_rows_scanned=int(os.getenv("AWS_EC2_MAX_ROWS_SCANNED", "500000")),
+        aws_ec2_max_instances=int(os.getenv("AWS_EC2_MAX_INSTANCES", "500")),
     )
